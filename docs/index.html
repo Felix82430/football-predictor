@@ -269,7 +269,7 @@
       <div class="kpi"><div class="kpi-l">近期焦点赛程</div><div class="kpi-v" id="kUp">-</div><div class="kpi-s" id="kSnap">盘口快照 -</div></div>
       <div class="kpi"><div class="kpi-l">实盘赛后命中率</div><div class="kpi-v" id="kRevAcc">-</div><div class="kpi-s" id="kRevSub">待核对</div></div>
       <div class="kpi"><div class="kpi-l">高把握(≥68分)单选猜中</div><div class="kpi-v" id="kHighAcc" style="color:#4ade80;">-</div><div class="kpi-s" id="kClv">均注100元 -</div></div>
-      <div class="kpi"><div class="kpi-l">45天历史无作弊验准</div><div class="kpi-v" id="kBt">-</div><div class="kpi-s" id="kBtSub">五大联赛真实统计</div></div>
+      <div class="kpi"><div class="kpi-l">45天历史无作弊验准</div><div class="kpi-v" id="kBt">-</div><div class="kpi-s" id="kBtSub">欧冠+五大联赛真实统计</div></div>
     </div>
 
     <!-- Tab 1: 赛程预测 -->
@@ -1274,10 +1274,14 @@
     function renderBacktest() {
       const bt = DATA.backtest;
       if (!bt) { document.getElementById('btWrap').innerHTML = '<div class="box">暂无回测数据</div>'; return; }
-      const lgs = Object.values((bt.details && bt.details.league_summaries) || {});
+      const rawMap = (bt.details && bt.details.league_summaries) || {};
+      const order = ['UCL', 'EPL', 'LALIGA', 'SERIEA', 'BUNDESLIGA', 'LIGUE1'];
+      const lgs = Object.entries(rawMap)
+        .map(([k, v]) => ({ league_code: v.league_code || k, ...v }))
+        .sort((a, b) => (order.indexOf(a.league_code) === -1 ? 99 : order.indexOf(a.league_code)) - (order.indexOf(b.league_code) === -1 ? 99 : order.indexOf(b.league_code)));
       document.getElementById('btWrap').innerHTML = `
         <div class="box">
-          <h4>🏆 五大联赛近 45 天无作弊滚动回测（${bt.date_from} ~ ${bt.date_to}，共 ${bt.total_matches} 场）</h4>
+          <h4>🏆 欧冠 + 五大联赛近 45 天无作弊滚动回测（${bt.date_from} ~ ${bt.date_to}，共 ${bt.total_matches} 场）</h4>
           <div class="pill-row">
             <span class="pill">数理底盘命中 <strong>${(bt.outcome_accuracy*100).toFixed(1)}%</strong></span>
             <span class="pill">机构赔率基准 <strong>${bt.market_accuracy?(bt.market_accuracy*100).toFixed(1)+'%':'-'}</strong></span>
@@ -1285,10 +1289,10 @@
           </div>
         </div>
         <div class="box">
-          <h4>🌍 分联赛回测明细</h4>
+          <h4>🌍 分赛事回测明细（⭐ 欧冠与五大联赛同台验准）</h4>
           <table>
-            <thead><tr><th>联赛</th><th>样本</th><th>胜平负命中</th><th>前3比分(Top3)命中</th><th>概率精准度(Brier·越小越准)</th></tr></thead>
-            <tbody>${lgs.map(x=>`<tr><td>${x.league_name}</td><td>${x.total}</td><td><strong>${(x.outcome_acc*100).toFixed(1)}%</strong></td><td>${(x.top3_acc*100).toFixed(1)}%</td><td>${x.brier}</td></tr>`).join('')}</tbody>
+            <thead><tr><th>赛事</th><th>样本</th><th>胜平负命中</th><th>前3比分(Top3)命中</th><th>概率精准度(Brier·越小越准)</th></tr></thead>
+            <tbody>${lgs.map(x=>`<tr style="${x.league_code==='UCL'?'background:rgba(109,40,217,.18);':''}"><td>${renderLgBadge(x.league_code, x.league_name, true)}</td><td>${x.total}</td><td><strong>${(x.outcome_acc*100).toFixed(1)}%</strong></td><td>${(x.top3_acc*100).toFixed(1)}%</td><td>${x.brier}</td></tr>`).join('')}</tbody>
           </table>
         </div>
       `;

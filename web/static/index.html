@@ -329,8 +329,8 @@
     <div id="tab-backtest" class="section">
       <div class="toolbar">
         <div>
-          <strong>无未来函数历史滚动回测</strong>
-          <span style="color:var(--muted); font-size:13px; margin-left:8px;">每周只看开赛前历史数据训练 Dixon-Coles 模型，直面主流机构收市赔率检验</span>
+          <strong>欧冠 + 五大联赛无未来函数历史滚动回测</strong>
+          <span style="color:var(--muted); font-size:13px; margin-left:8px;">每周只看开赛前历史数据训练模型（欧冠用全欧11国赛前实时战力分），直面主流机构收市赔率检验</span>
         </div>
         <div style="display:flex; gap:8px; align-items:center;">
           <select id="btDays">
@@ -1276,10 +1276,10 @@
     async function runBacktest(btn) {
       btn.disabled = true;
       const days = parseInt(document.getElementById('btDays').value, 10);
-      showToast(`正在执行五大联赛近 ${days} 天无未来函数真实滚动回测（约需5~10秒）...`);
+      showToast(`正在执行欧冠 + 五大联赛近 ${days} 天无未来函数真实滚动回测（约需8~15秒）...`);
       try {
         await api('/api/backtest', { method: 'POST', body: JSON.stringify({ lookback_days: days }) });
-        showToast('历史回测完成！');
+        showToast('欧冠 + 五大联赛历史回测完成！');
         loadLatestBacktest();
         loadOverview();
       } catch (e) { showToast('回测失败：' + e.message); }
@@ -1294,38 +1294,42 @@
         wrap.innerHTML = `<div class="box" style="text-align:center;color:var(--muted);">尚未运行历史滚动回测，请点击上方「🚀 运行真实滚动回测」检验数理底盘的真实水准！</div>`;
         return;
       }
-      const lgs = Object.values((bt.details && bt.details.league_summaries) || {});
+      const rawMap = (bt.details && bt.details.league_summaries) || {};
+      const order = ['UCL', 'EPL', 'LALIGA', 'SERIEA', 'BUNDESLIGA', 'LIGUE1'];
+      const lgs = Object.entries(rawMap)
+        .map(([k, v]) => ({ league_code: v.league_code || k, ...v }))
+        .sort((a, b) => (order.indexOf(a.league_code) === -1 ? 99 : order.indexOf(a.league_code)) - (order.indexOf(b.league_code) === -1 ? 99 : order.indexOf(b.league_code)));
       const recent = (bt.details && bt.details.recent_matches) || [];
       wrap.innerHTML = `
         <div class="box">
-          <h4>🏆 回测核心成绩单（区间：${bt.date_from} 至 ${bt.date_to}，共 ${bt.total_matches} 场真实比赛）</h4>
+          <h4>🏆 欧冠 + 五大联赛回测核心成绩单（区间：${bt.date_from} 至 ${bt.date_to}，共 ${bt.total_matches} 场真实比赛）</h4>
           <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;">
             <div><span class="kpi-label">咱的数理底座胜平负命中率</span><div style="font-size:24px;font-weight:800;color:#4ade80;">${(bt.outcome_accuracy*100).toFixed(1)}%</div></div>
             <div><span class="kpi-label">同期主流机构赔率基准命中率</span><div style="font-size:24px;font-weight:800;color:#38bdf8;">${bt.market_accuracy ? (bt.market_accuracy*100).toFixed(1)+'%' : '-'}</div></div>
-            <div><span class="kpi-label">Top 3 推荐比分命中率</span><div style="font-size:24px;font-weight:800;color:#fbbf24;">${(bt.top3_score_accuracy*100).toFixed(1)}%</div></div>
-            <div><span class="kpi-label">Brier 校准误差（越小越准）</span><div style="font-size:24px;font-weight:800;">${bt.brier_score}</div></div>
+            <div><span class="kpi-label">前 3 比分(Top 3)命中率</span><div style="font-size:24px;font-weight:800;color:#fbbf24;">${(bt.top3_score_accuracy*100).toFixed(1)}%</div></div>
+            <div><span class="kpi-label">概率精准度(Brier · 越小越准)</span><div style="font-size:24px;font-weight:800;">${bt.brier_score}</div></div>
           </div>
         </div>
         <div class="box">
-          <h4>🌍 五大联赛分项表现</h4>
+          <h4>🌍 分赛事回测表现（⭐ 欧冠与五大联赛同台验准）</h4>
           <table>
-            <thead><tr><th>联赛</th><th>回测样本数</th><th>胜平负命中率</th><th>Top 3 比分命中率</th><th>Brier 误差</th></tr></thead>
+            <thead><tr><th>赛事</th><th>回测样本数</th><th>胜平负命中率</th><th>前 3 比分(Top 3)命中率</th><th>概率精准度(Brier)</th></tr></thead>
             <tbody>
-              ${lgs.map(x => `<tr><td>${x.league_name}</td><td>${x.total} 场</td><td><strong>${(x.outcome_acc*100).toFixed(1)}%</strong></td><td>${(x.top3_acc*100).toFixed(1)}%</td><td>${x.brier}</td></tr>`).join('')}
+              ${lgs.map(x => `<tr style="${x.league_code==='UCL'?'background:rgba(109,40,217,.18);':''}"><td>${renderLgBadge(x.league_code, x.league_name, true)}</td><td>${x.total} 场</td><td><strong>${(x.outcome_acc*100).toFixed(1)}%</strong></td><td>${(x.top3_acc*100).toFixed(1)}%</td><td>${x.brier}</td></tr>`).join('')}
             </tbody>
           </table>
         </div>
         <div class="box">
           <h4>📋 最近 40 场滚动回测抽查明细</h4>
           <table>
-            <thead><tr><th>日期</th><th>联赛</th><th>对阵</th><th>模型主推</th><th>实际比分</th><th>Top 3 预测</th><th>结果</th></tr></thead>
+            <thead><tr><th>日期</th><th>赛事</th><th>对阵</th><th>模型主推</th><th>实际比分</th><th>前 3 比分预测</th><th>结果明牌</th></tr></thead>
             <tbody>
               ${recent.map(r => `<tr>
-                <td>${r.date}</td><td>${r.league_name}</td><td>${r.home_team} vs ${r.away_team}</td>
+                <td>${r.date}</td><td>${renderLgBadge(r.league_code, r.league_name, true)}</td><td>${r.home_team} vs ${r.away_team}</td>
                 <td>${r.pred_outcome} (${(r.prob_home*100).toFixed(0)}/${(r.prob_draw*100).toFixed(0)}/${(r.prob_away*100).toFixed(0)})</td>
                 <td><strong>${r.actual_score}</strong></td>
                 <td>${(r.top3_scores||[]).join(' / ')}</td>
-                <td>${r.hit ? '<span style="color:#4ade80;">✅中</span>' : '<span style="color:#f87171;">❌偏</span>'} ${r.top3_hit ? '<span style="color:#38bdf8;">🎯中比分</span>' : ''}</td>
+                <td>${r.hit ? '<span style="color:#4ade80;">胜平负✅中</span>' : '<span style="color:#f87171;">胜平负❌偏</span>'} ${r.top3_hit ? '<span style="color:#38bdf8;">🎯中比分</span>' : '<span style="color:#94a3b8;font-size:11px;">比分❌偏</span>'}</td>
               </tr>`).join('')}
             </tbody>
           </table>
