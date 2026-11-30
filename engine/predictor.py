@@ -422,106 +422,164 @@ def clamp_intel_items(raw_items: List[Dict[str, Any]]) -> tuple[List[Dict[str, A
 
 def compute_confidence_score(pred: Dict[str, Any]) -> Dict[str, Any]:
     """
-    计算单场综合把握度评分（0~100分）与推荐星级，用于每日比赛从高到低智能排序。
-    公式完全透明，便于赛后复盘检验与持续优化：
-    1. 胜率与领先优势（最高45分）：主推方向概率越高、领先次优方向差距越大，分越高
-    2. 市场红绿灯共振（最高30分，红灯额外扣10分）：绿灯共振加满分，红灯强行压到榜尾防踩雷
-    3. 数据与情报完整度（最高15分）：有赔率对照、盘口平稳、有情报核查加分
-    4. 预期进球净优势（最高10分）：预期进球差越明显，低比分偶然翻车概率越低
+    v2.2 挤水分校准版综合把握度评分（0~100分）与策略分层：
+    核心改进（基于 63 场实盘复盘，彻底杜绝赔率 1.60~2.15 焦灼球虚标成 85~97 分假稳胆）：
+    1. 真实共识胜率（最高50分）：与市场去水隐含概率保守取低，绝不靠模型单边自嗨虚高
+    2. 领先次优概率差（最高15分）：主推方向领先次优方向越远越稳
+    3. 市场红绿灯共识（-15 ~ +22分）：绿灯共振加分，红灯强行降权
+    4. 数据完整与净胜球（最高13分）：赔率完整平稳 + 预期进球净优势
+    5. 赔率天花板硬闸门：市场隐含胜率 <63%（约赔率>1.52）封顶 73 分严禁混进稳胆池；
+       市场隐含胜率 <52%（约赔率>1.85）封顶 66 分；同时独立标注「⚡ 搏冷/高赔单挑候选」
     """
-    probs = sorted(
-        [
-            float(pred.get("final_prob_home") or 0.0),
-            float(pred.get("final_prob_draw") or 0.0),
-            float(pred.get("final_prob_away") or 0.0),
-        ],
-        reverse=True,
-    )
+    ph = float(pred.get("final_prob_home") or 0.0)
+    pd_val = float(pred.get("final_prob_draw") or 0.0)
+    pa = float(pred.get("final_prob_away") or 0.0)
+    rec_code = pred.get("recommended_outcome") or ("H" if ph >= max(pd_val, pa) else ("A" if pa >= pd_val else "D"))
+    rec_map = {"H": ph, "D": pd_val, "A": pa}
+    rec_p = rec_map.get(rec_code, max(ph, pd_val, pa))
+
+    probs = sorted([ph, pd_val, pa], reverse=True)
     top_p, second_p = probs[0], probs[1]
     margin = max(0.0, top_p - second_p)
 
-    # 1. 胜率与领先优势（0~45分）
-    prob_part = min(28.0, max(0.0, (top_p - 0.33) / 0.42 * 28.0))
-    margin_part = min(17.0, max(0.0, margin / 0.40 * 17.0))
-    s_prob = round(prob_part + margin_part, 1)
+    # 读取市场去水隐含概率（用于真实共识胜率锚定与天花板硬控）
+    mh = pred.get("market_prob_home")
+    md = pred.get("market_prob_draw")
+    ma = pred.get("market_prob_away")
+    has_mkt = mh is not None and md is not None and ma is not None
+    mkt_rec_p = None
+    mkt_fav_code = None
+    if has_mkt:
+        mkt_map = {"H": float(mh), "D": float(md), "A": float(ma)}
+        mkt_rec_p = mkt_map.get(rec_code)
+        mkt_fav_code = max(mkt_map, key=mkt_map.get)
 
-    # 2. 市场红绿灯共振（-10 ~ +30分）
+    same_dir = (mkt_fav_code == rec_code) if mkt_fav_code else True
+    # 保守共识胜率：避免模型过度乐观虚标高分
+    if mkt_rec_p is not None and same_dir:
+        eff_p = min(rec_p, 0.50 * rec_p + 0.50 * mkt_rec_p)
+    else:
+        eff_p = rec_p
+
+    # 1. 真实共识胜率分（0~50分）
+    s_prob_main = min(50.0, max(0.0, (eff_p - 0.34) / 0.42 * 50.0))
+    # 2. 领先次优差距分（0~15分）
+    s_margin = min(15.0, max(0.0, margin / 0.45 * 15.0))
+    s_prob = round(s_prob_main + s_margin, 1)
+
+    # 3. 市场红绿灯共识（-15 ~ +22分）
     light = pred.get("traffic_light") or "YELLOW"
     has_intel = abs(float(pred.get("home_intel_delta") or 0.0)) >= 0.03 or abs(
         float(pred.get("away_intel_delta") or 0.0)
     ) >= 0.03
     if light == "GREEN":
-        s_market = 30.0
-        mkt_reason = "与市场赔率高度共振(绿灯)"
+        s_market = 22.0
     elif light == "YELLOW":
-        s_market = 16.0 if has_intel else 12.0
-        mkt_reason = "与市场轻度分歧(黄灯)"
+        s_market = 13.0 if has_intel else 10.0
     else:
-        s_market = -10.0
-        mkt_reason = "与市场分歧过大或异常变盘(红灯降权)"
+        s_market = -15.0
 
-    # 3. 数据与情报完整度（0~15分）
+    # 4. 数据完整度（0~8分）与预期进球净优势（0~5分）
     s_data = 0.0
-    if pred.get("market_prob_home") is not None:
-        s_data += 8.0
+    if has_mkt:
+        s_data += 4.0
     odds_note = pred.get("odds_trend_note") or ""
     if "异常变盘" not in odds_note and "暂无公开赔率" not in odds_note:
-        s_data += 4.0
+        s_data += 2.0
     if has_intel or pred.get("stage") == "FINAL":
-        s_data += 3.0
+        s_data += 2.0
 
-    # 4. 预期进球净优势（0~10分）
     xg_diff = abs(float(pred.get("final_home_xg") or 0.0) - float(pred.get("final_away_xg") or 0.0))
-    s_xg = round(min(10.0, xg_diff / 1.4 * 10.0), 1)
+    s_xg = round(min(5.0, xg_diff / 1.5 * 5.0), 1)
 
-    total = round(max(5.0, min(99.0, s_prob + s_market + s_data + s_xg)), 1)
+    raw_total = s_prob + s_market + s_data + s_xg
+
+    # 5. v2.2 赔率天花板硬闸门（防止赔率 1.55~2.20 焦灼球混进稳胆池！）
+    cap_reason = ""
+    if mkt_rec_p is not None:
+        if mkt_rec_p < 0.52:
+            # 市场隐含胜率 <52%（约欧赔 >1.85），无论模型多看好，上限封顶 66 分
+            if raw_total > 66.0:
+                raw_total = 66.0
+                cap_reason = "中高赔博弈局(限66分防误当稳胆)"
+        elif mkt_rec_p < 0.63:
+            # 市场隐含胜率 52%~63%（约欧赔 1.52~1.85），上限封顶 73 分严禁进75+稳胆池
+            if raw_total > 73.0:
+                raw_total = 73.0
+                cap_reason = "浅中盘防冷限高73分"
+
+    # 临场检测到 3+ 主力轮换或看法打架时额外压顶
+    t_note = str(pred.get("traffic_note") or "")
+    if "临场轮换降档" in t_note:
+        raw_total = min(raw_total, 65.0)
+    if "看法" in t_note and "打架" in t_note:
+        raw_total = min(raw_total, 58.0)
+
+    total = round(max(5.0, min(99.0, raw_total)), 1)
+
+    # 检测是否为「⚡ 搏冷/高赔单挑候选」（本周末逆庄家4/4全红 + 中高赔>=2.20 ROI +67.9%）
+    is_reverse_crash = "逆向砸盘" in t_note
+    is_upset_value = False
+    if has_mkt and not is_reverse_crash and mkt_rec_p is not None:
+        # 情况A：模型与庄家逆向且模型真有倾向(>=36%)；情况B：中高赔(隐含<=45%，约赔>=2.15)且模型高于市场>=4%
+        if (not same_dir and rec_p >= 0.36) or (mkt_rec_p <= 0.45 and rec_p >= mkt_rec_p + 0.04):
+            is_upset_value = True
+
+    # 检测是否为「⚠️ 中低赔主胜陷阱区」（主胜 + 市场隐含胜率 53%~63%，即赔率约 1.50~1.80）
+    is_mid_home_trap = bool(
+        rec_code == "H" and mkt_rec_p is not None and 0.53 <= mkt_rec_p < 0.64
+    )
 
     if total >= 80:
-        stars, tier = "⭐⭐⭐⭐⭐", "极高把握·核心重点"
-    elif total >= 68:
-        stars, tier = "⭐⭐⭐⭐", "较高把握·稳健参考"
-    elif total >= 55:
-        stars, tier = "⭐⭐⭐", "中等把握·理性参考"
-    elif total >= 40:
-        stars, tier = "⭐⭐", "把握偏低·建议防冷或观望"
+        stars, tier = "⭐⭐⭐⭐⭐", "极高把握·真深盘稳胆"
+    elif total >= 75:
+        stars, tier = "⭐⭐⭐⭐⭐", "高把握·稳胆池候选"
+    elif total >= 65:
+        stars, tier = "⭐⭐⭐⭐", "较高把握·稳健/防平参考"
+    elif total >= 52:
+        stars, tier = "⭐⭐⭐", "中等把握·理性单挑/防冷"
+    elif total >= 38:
+        stars, tier = "⭐⭐", "把握偏低·防冷或轻注搏冷"
     else:
         stars, tier = "⭐", "高危红灯·建议避开"
 
-    # 大白话排序理由（让不看专业术语的普通球迷一眼秒懂为什么排在第几名）
     plain_reasons = []
-    if s_prob >= 28:
-        plain_reasons.append("两队实力差距很明显")
-    elif s_prob >= 16:
-        plain_reasons.append("强弱有一定差距")
+    if eff_p >= 0.65:
+        plain_reasons.append("实力与市场共识均大幅占优")
+    elif eff_p >= 0.52:
+        plain_reasons.append("强弱有一定差距但仍需防平")
     else:
-        plain_reasons.append("两队实力比较接近、容易胶着")
+        plain_reasons.append("两队实力接近、高赔博弈局")
 
     if light == "GREEN":
         plain_reasons.append("和全球主流赔率看法一致")
     elif light == "YELLOW":
-        plain_reasons.append("和赔率略有分歧(建议看首发)")
+        plain_reasons.append("和赔率有分歧(留意首发/冷门)")
     else:
-        plain_reasons.append("和赔率分歧太大或异常变盘(已自动降排)")
+        plain_reasons.append("和赔率分歧过大或异动(已降排)")
 
-    if s_xg >= 6.5:
-        plain_reasons.append("预计净胜球优势大")
+    if cap_reason:
+        plain_reasons.append(cap_reason)
 
-    # v1.9 大白话实战策略标签（叠加“看法相反不硬顶市场”与“临场轮换提醒”）
-    rec_code = pred.get("recommended_outcome") or "H"
     side_word = "主胜" if rec_code == "H" else ("客胜" if rec_code == "A" else "平局")
-    dc_word = "主队不输(胜/平)" if float(pred.get("final_prob_home") or 0) >= float(pred.get("final_prob_away") or 0) else "客队不输(平/负)"
-    t_note = str(pred.get("traffic_note") or "")
+    dc_word = "主队不输(胜/平)" if ph >= pa else "客队不输(平/负)"
 
-    if "看法" in t_note and "打架" in t_note:
-        play_advice = f"🛡️ 看法打架别硬顶：模型和全球赔率方向相反，千万别盲目单挑{side_word}，稳妥看「{dc_word}」或直接观望"
+    if is_reverse_crash:
+        play_advice = "🚫 临场逆向砸盘：资金反向异动极易爆冷，务必看首发别重注"
+    elif is_upset_value:
+        play_advice = f"⚡ 搏冷/高赔单挑候选：模型看好{side_word}且回报高（只适合轻注单挑，严禁进稳胆串！）"
     elif "临场轮换降档" in t_note:
         play_advice = f"⚠️ 临场轮换提醒：检测到主力轮换3人以上，小心强队留力翻车，求稳只看「{dc_word}」"
-    elif light == "GREEN" and total >= 68:
-        play_advice = f"🔥 稳胆思路：可优先看{side_word}（求稳防冷可选「{dc_word}」）"
+    elif light == "GREEN" and total >= 75:
+        play_advice = f"🛡️ 真稳胆思路：深盘共识强，可优先看{side_word}（串关稳胆候选）"
+    elif is_mid_home_trap:
+        play_advice = f"⚠️ 中低赔主胜警惕防平：市场隐含胜率约 {mkt_rec_p*100:.0f}%，属冷门高发区，求稳看「{dc_word}」慎做重串"
+    elif light == "GREEN" and total >= 65:
+        play_advice = f"🔥 稳健参考：可看{side_word}，串关求稳建议优先配「{dc_word}」"
     elif light == "GREEN":
-        play_advice = f"⚖️ 势均力敌：数据靠谱但实力接近，单挑{side_word}有风险，稳妥优先看「{dc_word}」"
+        play_advice = f"⚖️ 势均力敌：数据一致但实力接近，单挑{side_word}轻注为主，求稳看「{dc_word}」"
     elif light == "YELLOW":
-        play_advice = f"🛡️ 防平优先：数据与赔率有分歧，别盲目单挑独赢，建议等赛前1小时看首发或选「{dc_word}」"
+        play_advice = f"🛡️ 防平优先：数据与赔率有分歧，建议等赛前1小时看首发或选「{dc_word}」"
     else:
         play_advice = "🚫 高危观望：分歧过大或突然变盘，极易爆冷，建议只看球别重注"
 
@@ -532,6 +590,8 @@ def compute_confidence_score(pred: Dict[str, Any]) -> Dict[str, Any]:
         "tier": tier,
         "reason": reason,
         "play_advice": play_advice,
+        "is_upset_value": is_upset_value,
+        "is_mid_home_trap": is_mid_home_trap,
         "breakdown": {
             "prob_score": s_prob,
             "market_score": s_market,

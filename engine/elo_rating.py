@@ -136,23 +136,32 @@ def compute_rest_and_fatigue(
     auto_a = 0.0
     notes = []
 
-    # 72小时恢复红线：休息 <= 3.2 天且近14天 >= 3场，自动触发轻度体能疲劳修正（仍留空间给AI结合轮换情况微调）
-    if h_rest is not None and h_rest <= 3.2:
-        auto_h -= 0.04 if h_14d >= 3 else 0.025
+    # v2.2 欧战周中双赛后遗症加灵敏：
+    # 1) 72小时恢复红线（<=3.4天）：近14天>=3战扣5.5%，否则扣3.5%
+    # 2) 周中踢完欧战紧接周日联赛（<=4.3天且近14天>=4战）：额外扣3.5%
+    if h_rest is not None and h_rest <= 3.4:
+        auto_h -= 0.055 if h_14d >= 3 else 0.035
         notes.append(f"主队仅休{h_rest}天（近14天{h_14d}战），跌破72小时恢复红线")
-    if a_rest is not None and a_rest <= 3.2:
-        auto_a -= 0.04 if a_14d >= 3 else 0.025
+    elif h_rest is not None and h_rest <= 4.3 and h_14d >= 4:
+        auto_h -= 0.035
+        notes.append(f"主队密集赛程疲劳（休{h_rest}天·近14天{h_14d}战）")
+
+    if a_rest is not None and a_rest <= 3.4:
+        auto_a -= 0.055 if a_14d >= 3 else 0.035
         notes.append(f"客队仅休{a_rest}天（近14天{a_14d}战），跌破72小时恢复红线")
+    elif a_rest is not None and a_rest <= 4.3 and a_14d >= 4:
+        auto_a -= 0.035
+        notes.append(f"客队密集赛程疲劳（休{a_rest}天·近14天{a_14d}战）")
 
     rest_diff = 0.0
     if h_rest is not None and a_rest is not None:
         rest_diff = round(h_rest - a_rest, 1)
-        if rest_diff >= 2.5 and a_rest <= 4.5:
-            auto_a -= 0.025
+        if rest_diff >= 2.2 and a_rest <= 4.5:
+            auto_a -= 0.03
             notes.append(f"主队比客队多休{rest_diff}天，体能占优")
-        elif rest_diff <= -2.5 and h_rest <= 4.5:
-            auto_h -= 0.025
-            notes.append(f"客队比主队多休{abs(rest_diff)}天，主队赛程吃亏")
+        elif rest_diff <= -2.2 and h_rest <= 4.5:
+            auto_h -= 0.03
+            notes.append(f"客队比主队多休{abs(rest_diff)}天，主队多线体能吃亏")
 
     auto_h = round(max(-0.10, min(0.10, auto_h)), 4)
     auto_a = round(max(-0.10, min(0.10, auto_a)), 4)
@@ -179,10 +188,10 @@ def compute_rest_and_fatigue(
 def elo_to_expected_goals(
     home_elo: float,
     away_elo: float,
-    league_avg_goals: float = 2.42,
-    home_adv_elo: float = 65.0,
+    league_avg_goals: float = 2.62,
+    home_adv_elo: float = 52.0,
 ) -> tuple[float, float]:
-    """当欧冠遇到非五大联赛球队（无完整联赛CSV训练样本）时，通过 ELO 差值平滑映射基准预期进球"""
+    """当欧冠遇到非五大联赛球队（无完整联赛CSV训练样本）时，通过 ELO 差值平滑映射基准预期进球（v2.2 调降主场偏执）"""
     diff = (home_elo + home_adv_elo) - away_elo
     exp_share = 1.0 / (1.0 + 10.0 ** (-diff / 400.0))
     total = league_avg_goals * (1.0 + 0.04 * abs(diff) / 300.0)

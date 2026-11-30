@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import json
+import os
 import pathlib
 import subprocess
 import sys
@@ -31,7 +32,37 @@ BASE_DIR = pathlib.Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR / "data"
 LOG_PATH = DATA_DIR / "cloud_trigger.log"
 STATE_PATH = DATA_DIR / "trigger_state.json"
+LOCK_PATH = DATA_DIR / "trigger_cloud.lock"
 BJT = timezone(timedelta(hours=8))
+
+
+def _acquire_lock() -> bool:
+    """原子文件锁：杜绝白天看门狗与睡眠唤醒任务同一秒撞车同时拉起 2 个云端机器人"""
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    # 若存在超过 180 秒的异常陈旧锁，自动清理
+    if LOCK_PATH.exists():
+        try:
+            age = time.time() - LOCK_PATH.stat().st_mtime
+            if age > 180:
+                LOCK_PATH.unlink(missing_ok=True)
+        except Exception:
+            pass
+    try:
+        fd = os.open(str(LOCK_PATH), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(f"pid={os.getpid()} ts={time.time():.0f}\n")
+        return True
+    except FileExistsError:
+        return False
+    except Exception:
+        return True
+
+
+def _release_lock() -> None:
+    try:
+        LOCK_PATH.unlink(missing_ok=True)
+    except Exception:
+        pass
 
 
 def _read_github_token() -> str:
@@ -90,36 +121,41 @@ def _determine_due_slot(now_bjt: datetime) -> tuple[str, str] | None:
     return None
 
 
-def _trigger_github_with_retry(token: str, task: str) -> bool:
+def _trigger_github_with_retry(token: str, task: str, force: bool = False) -> bool:
     url = f"https://api.github.com/repos/{REPO}/actions/workflows/{WORKFLOW}/dispatches"
     headers = {
         "Accept": "application/vnd.github+json",
         "Authorization": f"Bearer {token}",
         "User-Agent": "football-predictor-watchdog",
     }
-    for attempt in range(1, 4):
+    retry_delays = (4, 8, 12, 15, 0)
+    for attempt, delay in enumerate(retry_delays, start=1):
         try:
             with httpx.Client(timeout=15.0) as cli:
-                r = cli.post(url, headers=headers, json={"ref": "main", "inputs": {"task": task, "force": False}})
+                r = cli.post(url, headers=headers, json={"ref": "main", "inputs": {"task": task, "force": bool(force)}})
                 if r.status_code == 204:
-                    _log(f"OK(cloud): 第{attempt}次成功唤醒云端 task={task}")
+                    _log(f"OK(cloud): 第{attempt}次成功唤醒云端 task={task} force={force}")
                     return True
                 _log(f"WARN(cloud): 第{attempt}次返回 HTTP {r.status_code}")
         except Exception as e:
             _log(f"WARN(cloud): 第{attempt}次异常 {type(e).__name__}: {e}")
-        time.sleep(3)
+        if delay:
+            time.sleep(delay)
     return False
 
 
-def _fallback_local_run(task: str) -> bool:
-    """当 GitHub API 3 次均不可达时，本机静默直跑 cloud_runner 兜底直推飞书"""
+def _fallback_local_run(task: str, force: bool = False) -> bool:
+    """当 GitHub API 多次均不可达时，本机静默直跑 cloud_runner 兜底直推飞书"""
     py = BASE_DIR / ".venv" / "Scripts" / "python.exe"
     runner = BASE_DIR / "cloud_runner.py"
     if not py.exists() or not runner.exists():
         return False
     try:
+        cmd = [str(py), str(runner), "--task", task]
+        if force:
+            cmd.append("--force")
         res = subprocess.run(
-            [str(py), str(runner), "--task", task],
+            cmd,
             cwd=str(BASE_DIR),
             capture_output=True,
             text=True,
@@ -127,7 +163,7 @@ def _fallback_local_run(task: str) -> bool:
             creationflags=0x08000000,  # CREATE_NO_WINDOW
         )
         ok = res.returncode == 0
-        _log(f"{'OK' if ok else 'FAIL'}(local_fallback): task={task} rc={res.returncode}")
+        _log(f"{'OK' if ok else 'FAIL'}(local_fallback): task={task} force={force} rc={res.returncode}")
         return ok
     except Exception as e:
         _log(f"ERROR(local_fallback): {type(e).__name__}: {e}")
@@ -135,31 +171,39 @@ def _fallback_local_run(task: str) -> bool:
 
 
 def main() -> int:
-    force_task = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1] != "watchdog" else None
-    now_bjt = datetime.now(BJT)
+    if not _acquire_lock():
+        return 0  # 已有另一个看门狗实例正在执行，静默退出避免撞车
+    try:
+        args = [a for a in sys.argv[1:] if a != "--force"]
+        force_flag = "--force" in sys.argv[1:]
+        force_task = args[0] if args and args[0] != "watchdog" else None
+        now_bjt = datetime.now(BJT)
 
-    if force_task:
-        slot_key = f"manual_{now_bjt.strftime('%Y%m%d_%H%M')}_{force_task}"
-        task = force_task
-    else:
-        due = _determine_due_slot(now_bjt)
-        if not due:
-            return 0
-        slot_key, task = due
-        state = _load_state()
-        if state.get(slot_key):
-            return 0  # 本档已成功触发过，直接静默退出
+        if force_task:
+            slot_key = f"manual_{now_bjt.strftime('%Y%m%d_%H%M')}_{force_task}"
+            task = force_task
+            _log(f"START(manual/test): 触发 task={task} force={force_flag}")
+        else:
+            due = _determine_due_slot(now_bjt)
+            if not due:
+                return 0
+            slot_key, task = due
+            state = _load_state()
+            if state.get(slot_key):
+                return 0  # 本档已成功触发过，直接静默退出
 
-    token = _read_github_token()
-    ok = _trigger_github_with_retry(token, task) if token else False
-    if not ok:
-        ok = _fallback_local_run(task)
+        token = _read_github_token()
+        ok = _trigger_github_with_retry(token, task, force=force_flag) if token else False
+        if not ok:
+            ok = _fallback_local_run(task, force=force_flag)
 
-    if ok and not force_task:
-        state = _load_state()
-        state[slot_key] = now_bjt.strftime("%Y-%m-%d %H:%M:%S")
-        _save_state(state)
-    return 0 if ok else 1
+        if ok and not force_task:
+            state = _load_state()
+            state[slot_key] = now_bjt.strftime("%Y-%m-%d %H:%M:%S")
+            _save_state(state)
+        return 0 if ok else 1
+    finally:
+        _release_lock()
 
 
 if __name__ == "__main__":

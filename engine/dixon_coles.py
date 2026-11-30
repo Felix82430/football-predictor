@@ -169,7 +169,8 @@ class DixonColesModel:
         self.team_to_idx: Dict[str, int] = {}
         self.attack: Dict[str, float] = {}
         self.defense: Dict[str, float] = {}
-        self.home_adv: float = 0.25
+        self.base_rate: float = 0.20
+        self.home_adv: float = 0.22
         self.rho: float = -0.06
         self.is_fitted: bool = False
 
@@ -202,23 +203,26 @@ class DixonColesModel:
         days_ago = (ref_date - work["Date"]).dt.days.clip(lower=0).to_numpy(dtype=np.float64)
         weights = np.exp(-self.xi * days_ago)
 
-        # 参数向量：[attack (n_teams), defense (n_teams), home_adv (1), rho (1)]
-        init_params = np.zeros(2 * n_teams + 2, dtype=np.float64)
-        init_params[-2] = 0.25
+        # v2.2 参数向量：[attack (n_teams), defense (n_teams), base_rate (1), home_adv (1), rho (1)]
+        # 引入各联赛独立基准进球截距 base_rate，彻底修复此前客队均值被锁死在 exp(0)=1.00 导致的主胜偏执与大球低估 Bug！
+        init_params = np.zeros(2 * n_teams + 3, dtype=np.float64)
+        init_params[-3] = 0.20
+        init_params[-2] = 0.22
         init_params[-1] = -0.05
 
         # 常数项 log(k!) 不影响优化极值，省去重复计算提升速度
         def neg_log_likelihood(params: np.ndarray) -> float:
             atk = params[:n_teams]
             dfd = params[n_teams : 2 * n_teams]
-            # 中心化攻防参数防多重共线性漂移
+            # 中心化攻防参数防多重共线性漂移，由 base_rate 准确承接联赛真实场均进球水平
             atk_c = atk - np.mean(atk)
             dfd_c = dfd - np.mean(dfd)
+            base_rate = params[-3]
             h_adv = params[-2]
             rho = params[-1]
 
-            log_lam = np.clip(atk_c[h_idx] + dfd_c[a_idx] + h_adv, -3.5, 2.5)
-            log_mu = np.clip(atk_c[a_idx] + dfd_c[h_idx], -3.5, 2.5)
+            log_lam = np.clip(base_rate + atk_c[h_idx] + dfd_c[a_idx] + h_adv, -3.5, 2.5)
+            log_mu = np.clip(base_rate + atk_c[a_idx] + dfd_c[h_idx], -3.5, 2.5)
             lam = np.exp(log_lam)
             mu = np.exp(log_mu)
 
@@ -243,7 +247,7 @@ class DixonColesModel:
             reg = self.l2_reg * (np.sum(atk_c ** 2) + np.sum(dfd_c ** 2))
             return float(-np.sum(weights * ll) + reg)
 
-        bounds = [(-2.0, 2.0)] * (2 * n_teams) + [(-0.5, 1.0), (-0.25, 0.25)]
+        bounds = [(-2.0, 2.0)] * (2 * n_teams) + [(-0.8, 1.0), (-0.3, 0.8), (-0.25, 0.25)]
         res = minimize(
             neg_log_likelihood,
             init_params,
@@ -260,6 +264,7 @@ class DixonColesModel:
         self.team_to_idx = team_to_idx
         self.attack = {t: float(atk[i]) for i, t in enumerate(teams)}
         self.defense = {t: float(dfd[i]) for i, t in enumerate(teams)}
+        self.base_rate = float(params[-3])
         self.home_adv = float(params[-2])
         self.rho = float(params[-1])
         self.is_fitted = True
@@ -270,8 +275,8 @@ class DixonColesModel:
             return None
         if home_team not in self.attack or away_team not in self.attack:
             return None
-        lam_h = math.exp(self.attack[home_team] + self.defense[away_team] + self.home_adv)
-        lam_a = math.exp(self.attack[away_team] + self.defense[home_team])
+        lam_h = math.exp(self.base_rate + self.attack[home_team] + self.defense[away_team] + self.home_adv)
+        lam_a = math.exp(self.base_rate + self.attack[away_team] + self.defense[home_team])
         return round(lam_h, 3), round(lam_a, 3)
 
     def predict(self, home_team: str, away_team: str) -> Optional[Dict[str, Any]]:

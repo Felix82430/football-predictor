@@ -272,8 +272,34 @@ def build_review_report_card(summary: Dict[str, Any], reviews: List[Dict[str, An
 
     elements: List[Dict[str, Any]] = [
         {"tag": "div", "text": {"tag": "lark_md", "content": header_md}},
-        {"tag": "hr"},
     ]
+
+    # v2.2 飞书每日复盘卡片新增【🧩 推荐配串实战复盘】板块（展示最新比赛日配串红黑与历史累计）
+    pr = summary.get("parlay_review") or {}
+    pr_by_day = pr.get("by_day") or {}
+    pr_totals = pr.get("totals") or []
+    if pr_by_day:
+        latest_day = sorted(pr_by_day.keys(), reverse=True)[0]
+        day_lines = [f"**🧩 {latest_day} 推荐配串实战核对**（按赛前预测原样还原）"]
+        for p_item in pr_by_day[latest_day]:
+            st_icon = "✅红单" if p_item["hit"] else "❌黑单"
+            odd_txt = f" · {p_item['combined_odds']}倍" if p_item.get("combined_odds") else ""
+            pft_txt = f" · 每单100元 **{p_item['profit']:+.1f}元**" if p_item.get("profit") is not None else ""
+            legs_txt = " + ".join(
+                f"{'✅' if lg['hit'] else '❌'}{lg['match']}({lg['pick']}|实果{lg['score']})"
+                for lg in p_item["legs"]
+            )
+            day_lines.append(f"• {p_item['icon']} **{p_item['name']}** {st_icon}{odd_txt}{pft_txt}\n  {legs_txt}")
+        if pr_totals:
+            sum_bits = []
+            for t in pr_totals:
+                p_bit = f"({t['profit']:+.0f}元)" if t.get("profit") is not None else ""
+                sum_bits.append(f"{t['name']} {t['hits']}/{t['days']}天{p_bit}")
+            day_lines.append("**累计配串战绩**：" + " | ".join(sum_bits))
+        elements.append({"tag": "hr"})
+        elements.append({"tag": "div", "text": {"tag": "lark_md", "content": "\n".join(day_lines)}})
+
+    elements.append({"tag": "hr"})
 
     for idx, r in enumerate(reviews[:9], 1):
         icon = "✅" if r["outcome_hit"] else ("🎲" if r["attribution_type"] == "VARIANCE_LUCK" else "❌")

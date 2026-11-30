@@ -226,6 +226,234 @@ def _extract_stat_float(stats: Dict[str, str], key: str) -> Optional[float]:
         return None
 
 
+def _evaluate_daily_parlays(
+    reviews: List[Dict[str, Any]],
+    odds_map: Dict[str, Dict[str, Any]],
+) -> Dict[str, Any]:
+    """
+    v2.2 每日配串实战复盘引擎（100%严格按赛前已锁定预测数据还原，绝不事后诸葛亮）：
+    按比赛日（北京时间）分组，复现当日 稳健2串1 / 稳带搏2串1 / 稳健3串1 / 稳健4串1 / 防冷不输3串1 / 比分波胆2串1，
+    逐串核对红黑结果、组合赔率与每单均注 100 元真实盈亏。
+    """
+    out_zh = {"H": "主胜", "D": "平局", "A": "客胜"}
+    by_day_raw: Dict[str, List[Dict[str, Any]]] = {}
+    for r in reviews:
+        day = str(r.get("kickoff_bjt") or r.get("reviewed_at") or "未知日期")[:10]
+        by_day_raw.setdefault(day, []).append(r)
+
+    by_day_out: Dict[str, List[Dict[str, Any]]] = {}
+    type_agg: Dict[str, Dict[str, Any]] = {}
+    stake = 100.0
+
+    def _record_agg(name: str, hit: bool, profit: Optional[float]) -> None:
+        a = type_agg.setdefault(name, {"name": name, "days": 0, "hits": 0, "profit": 0.0, "has_profit": False})
+        a["days"] += 1
+        if hit:
+            a["hits"] += 1
+        if profit is not None:
+            a["profit"] = round(a["profit"] + profit, 1)
+            a["has_profit"] = True
+
+    def _parse_top3(r: Dict[str, Any]) -> List[Dict[str, Any]]:
+        raw = r.get("top3_scores")
+        if isinstance(raw, list):
+            return raw
+        try:
+            return json.loads(r.get("top3_scores_json") or "[]")
+        except Exception:
+            return []
+
+    def _dc_odds(mid: str, side: str) -> Optional[float]:
+        od = odds_map.get(mid) or {}
+        oh, odraw, oa = od.get("home_odds"), od.get("draw_odds"), od.get("away_odds")
+        try:
+            if side == "1X" and oh and odraw and float(oh) > 1.0 and float(odraw) > 1.0:
+                return round(1.0 / (1.0 / float(oh) + 1.0 / float(odraw)), 2)
+            if side == "X2" and oa and odraw and float(oa) > 1.0 and float(odraw) > 1.0:
+                return round(1.0 / (1.0 / float(oa) + 1.0 / float(odraw)), 2)
+        except Exception:
+            pass
+        return None
+
+    def _make_straight_parlay(name: str, icon: str, legs: List[Dict[str, Any]]) -> Dict[str, Any]:
+        comb_odd = 1.0
+        for x in legs:
+            comb_odd *= float(x["used_odds"])
+        comb_odd = round(comb_odd, 2)
+        hit = all(bool(x["outcome_hit"]) for x in legs)
+        profit = round((comb_odd - 1.0) * stake, 1) if hit else -stake
+        _record_agg(name, hit, profit)
+        return {
+            "name": name,
+            "icon": icon,
+            "kind": "straight",
+            "hit": hit,
+            "combined_odds": comb_odd,
+            "profit": profit,
+            "legs": [
+                {
+                    "match": f"{x['home_team_cn']} vs {x['away_team_cn']}",
+                    "league": x.get("league_name") or "",
+                    "pick": f"{out_zh.get(x['recommended_outcome'], x['recommended_outcome'])} @{float(x['used_odds']):.2f}",
+                    "score": f"{x['actual_home_score']}-{x['actual_away_score']}",
+                    "hit": bool(x["outcome_hit"]),
+                    "conf": round(float(x.get("confidence_score") or 0), 0),
+                }
+                for x in legs
+            ],
+        }
+
+    for day in sorted(by_day_raw.keys(), reverse=True):
+        day_items = by_day_raw[day]
+        cands = []
+        for r in day_items:
+            t_note = str(r.get("traffic_note") or "")
+            is_conflict = ("看法" in t_note and "打架" in t_note)
+            if r.get("traffic_light") == "RED" or is_conflict:
+                continue
+            cands.append(r)
+
+        clean = [x for x in cands if x.get("used_odds") and float(x["used_odds"]) >= 1.18]
+        clean.sort(
+            key=lambda x: (
+                1 if (x.get("traffic_light") == "GREEN" and float(x.get("confidence_score") or 0) >= 75 and float(x["used_odds"]) <= 1.55) else 0,
+                1 if x.get("traffic_light") == "GREEN" else 0,
+                float(x.get("confidence_score") or 0),
+            ),
+            reverse=True,
+        )
+        greens = [x for x in clean if x.get("traffic_light") == "GREEN"]
+        parlays: List[Dict[str, Any]] = []
+
+        # 1. 稳健 2串1
+        if len(clean) >= 2:
+            legs = (greens if len(greens) >= 2 else clean)[:2]
+            parlays.append(_make_straight_parlay("稳健 2串1", "🛡️", legs))
+
+        # 2. 稳带搏 2串1（1真稳胆≤1.55 + 1高赔价值）
+        vpool = greens if len(greens) >= 2 else clean
+        if len(vpool) >= 2:
+            b1 = next((x for x in vpool if 1.18 <= float(x["used_odds"]) <= 1.55), None) or next(
+                (x for x in vpool if 1.18 <= float(x["used_odds"]) < 1.75), vpool[0]
+            )
+            v1 = next((x for x in vpool if x["match_id"] != b1["match_id"] and float(x["used_odds"]) >= 1.75), None)
+            if b1 and v1:
+                parlays.append(_make_straight_parlay("稳带搏 2串1", "💎", [b1, v1]))
+
+        # 3. 稳健 3串1
+        if len(clean) >= 3:
+            legs = (greens if len(greens) >= 3 else clean)[:3]
+            parlays.append(_make_straight_parlay("稳健 3串1", "🔥", legs))
+
+        # 4. 稳健 4串1
+        if len(clean) >= 4:
+            legs = (greens if len(greens) >= 4 else clean)[:4]
+            parlays.append(_make_straight_parlay("稳健 4串1", "⚡", legs))
+
+        # 5. 防冷不输 3串1
+        dc_pool = []
+        for x in cands:
+            ph = float(x.get("final_prob_home") or 0)
+            pd_val = float(x.get("final_prob_draw") or 0)
+            pa = float(x.get("final_prob_away") or 0)
+            if ph >= pa:
+                side, side_zh, dc_p = "1X", f"{x['home_team_cn']}不输", ph + pd_val
+                leg_hit = int(x["actual_home_score"]) >= int(x["actual_away_score"])
+            else:
+                side, side_zh, dc_p = "X2", f"{x['away_team_cn']}不输", pa + pd_val
+                leg_hit = int(x["actual_away_score"]) >= int(x["actual_home_score"])
+            if dc_p >= 0.68:
+                dc_pool.append((x, side, side_zh, dc_p, leg_hit, _dc_odds(x["match_id"], side)))
+        dc_pool.sort(key=lambda t: (1 if t[0].get("traffic_light") == "GREEN" else 0, t[3]), reverse=True)
+        if len(dc_pool) >= 3:
+            legs3 = dc_pool[:3]
+            hit = all(t[4] for t in legs3)
+            comb_odd = None
+            profit = None
+            if all(t[5] and t[5] > 1.0 for t in legs3):
+                comb_odd = round(legs3[0][5] * legs3[1][5] * legs3[2][5], 2)
+                profit = round((comb_odd - 1.0) * stake, 1) if hit else -stake
+            _record_agg("防冷不输 3串1", hit, profit)
+            parlays.append(
+                {
+                    "name": "防冷不输 3串1",
+                    "icon": "🧱",
+                    "kind": "double_chance",
+                    "hit": hit,
+                    "combined_odds": comb_odd,
+                    "profit": profit,
+                    "legs": [
+                        {
+                            "match": f"{t[0]['home_team_cn']} vs {t[0]['away_team_cn']}",
+                            "league": t[0].get("league_name") or "",
+                            "pick": f"{t[2]}" + (f" @{t[5]:.2f}" if t[5] else ""),
+                            "score": f"{t[0]['actual_home_score']}-{t[0]['actual_away_score']}",
+                            "hit": t[4],
+                            "conf": round(float(t[0].get("confidence_score") or 0), 0),
+                        }
+                        for t in legs3
+                    ],
+                }
+            )
+
+        # 6. 比分波胆 2串1（3×3=9注小包围）
+        sc_pool = []
+        for x in cands:
+            t3 = _parse_top3(x)
+            if len(t3) >= 3:
+                t3_sum = sum(float(s.get("prob") or 0) for s in t3[:3])
+                tot_xg = float(x.get("final_home_xg") or 0) + float(x.get("final_away_xg") or 0)
+                good = 1 if (0 < tot_xg <= 3.05 and t3_sum >= 0.28) else 0
+                sc_pool.append((x, t3[:3], t3_sum, good))
+        sc_pool.sort(key=lambda t: (t[3], t[2]), reverse=True)
+        if len(sc_pool) >= 2:
+            legs2 = sc_pool[:2]
+            hit = all(bool(t[0]["top3_score_hit"]) for t in legs2)
+            _record_agg("波胆2串1(3×3包围)", hit, None)
+            parlays.append(
+                {
+                    "name": "波胆2串1(3×3包围)",
+                    "icon": "🎯",
+                    "kind": "score",
+                    "hit": hit,
+                    "combined_odds": None,
+                    "profit": None,
+                    "legs": [
+                        {
+                            "match": f"{t[0]['home_team_cn']} vs {t[0]['away_team_cn']}",
+                            "league": t[0].get("league_name") or "",
+                            "pick": "/".join(s.get("score", "") for s in t[1]),
+                            "score": f"{t[0]['actual_home_score']}-{t[0]['actual_away_score']}",
+                            "hit": bool(t[0]["top3_score_hit"]),
+                            "conf": round(float(t[0].get("confidence_score") or 0), 0),
+                        }
+                        for t in legs2
+                    ],
+                }
+            )
+
+        if parlays:
+            by_day_out[day] = parlays
+
+    totals_list = []
+    for name in ("稳健 2串1", "稳带搏 2串1", "稳健 3串1", "稳健 4串1", "防冷不输 3串1", "波胆2串1(3×3包围)"):
+        if name in type_agg:
+            a = type_agg[name]
+            days_n = a["days"]
+            totals_list.append(
+                {
+                    "name": name,
+                    "days": days_n,
+                    "hits": a["hits"],
+                    "acc": round(a["hits"] / days_n, 4) if days_n else 0.0,
+                    "profit": a["profit"] if a["has_profit"] else None,
+                    "roi": round(a["profit"] / (days_n * stake) * 100.0, 1) if (a["has_profit"] and days_n) else None,
+                }
+            )
+
+    return {"totals": totals_list, "by_day": by_day_out}
+
+
 def summarize_review_performance(reviews: List[Dict[str, Any]]) -> Dict[str, Any]:
     """汇总一周实盘复盘战绩指标（含按把握度星级分层命中率 & 平均 CLV 检验）"""
     n = len(reviews)
@@ -332,6 +560,7 @@ def summarize_review_performance(reviews: List[Dict[str, Any]]) -> Dict[str, Any
     flat_roi = round((flat_return - flat_stake) / flat_stake * 100.0, 1) if flat_stake > 0 else None
     high_profit = round(high_return - high_stake, 1) if high_stake > 0 else None
     high_roi = round((high_return - high_stake) / high_stake * 100.0, 1) if high_stake > 0 else None
+    parlay_review = _evaluate_daily_parlays(reviews, odds_map)
 
     return {
         "total": n,
@@ -355,4 +584,5 @@ def summarize_review_performance(reviews: List[Dict[str, Any]]) -> Dict[str, Any
         "flat_roi": flat_roi,
         "high_tier_profit": high_profit,
         "high_tier_roi": high_roi,
+        "parlay_review": parlay_review,
     }

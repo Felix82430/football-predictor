@@ -554,8 +554,9 @@ def list_reviews(limit: int = 100) -> List[Dict[str, Any]]:
             """
             SELECT r.*, m.league_code, m.league_name, m.home_team, m.away_team,
                    m.home_team_cn, m.away_team_cn, m.kickoff_bjt,
-                   p.recommended_outcome, p.top3_scores_json, p.traffic_light,
+                   p.recommended_outcome, p.top3_scores_json, p.traffic_light, p.traffic_note,
                    p.final_prob_home, p.final_prob_draw, p.final_prob_away,
+                   p.final_home_xg, p.final_away_xg,
                    p.over_25_prob, p.stage, p.is_locked,
                    p.home_intel_delta, p.away_intel_delta
             FROM post_match_reviews r

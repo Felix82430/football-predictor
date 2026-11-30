@@ -130,9 +130,11 @@
     .pool-btn.active { background: rgba(56,189,248,.18); color: #fff; border-color: var(--accent); }
     .pool-btn.active.val { background: rgba(34,197,94,.20); color: #4ade80; border-color: #22c55e; }
     .pool-btn.active.banker { background: rgba(59,130,246,.22); color: #93c5fd; border-color: #3b82f6; }
+    .pool-btn.active.upset { background: rgba(168,85,247,.22); color: #d8b4fe; border-color: #a855f7; }
     .pool-btn.active.risk { background: rgba(239,68,68,.20); color: #f87171; border-color: #ef4444; }
     .tag-val { background: rgba(34,197,94,.18); color: #4ade80; border: 1px solid rgba(34,197,94,.45); padding: 1px 6px; border-radius: 5px; font-size: 11px; font-weight: 700; }
     .tag-banker { background: rgba(59,130,246,.20); color: #93c5fd; border: 1px solid rgba(59,130,246,.45); padding: 1px 6px; border-radius: 5px; font-size: 11px; font-weight: 700; }
+    .tag-upset { background: rgba(168,85,247,.22); color: #d8b4fe; border: 1px solid rgba(168,85,247,.48); padding: 1px 6px; border-radius: 5px; font-size: 11px; font-weight: 700; }
     .tag-inj { background: rgba(245,158,11,.18); color: #fbbf24; border: 1px solid rgba(245,158,11,.4); padding: 1px 6px; border-radius: 5px; font-size: 11px; font-weight: 700; }
     .day-group { margin-bottom: 16px; }
     .day-head {
@@ -251,8 +253,9 @@
       </div>
       <div class="pool-bar" id="poolBar">
         <button class="pool-btn active" data-pool="ALL" onclick="setPool('ALL', this)">🔥 全部策略 <span id="pAll"></span></button>
-        <button class="pool-btn val" data-pool="VALUE" onclick="setPool('VALUE', this)">💎 价值单挑池(绿灯+高赔/赔率划算EV) <span id="pVal"></span></button>
-        <button class="pool-btn banker" data-pool="BANKER" onclick="setPool('BANKER', this)">🛡️ 串关稳胆池(绿灯≥75分) <span id="pBanker"></span></button>
+        <button class="pool-btn banker" data-pool="BANKER" onclick="setPool('BANKER', this)">🛡️ 真稳胆池(绿灯≥75分·深盘≤1.55) <span id="pBanker"></span></button>
+        <button class="pool-btn val" data-pool="VALUE" onclick="setPool('VALUE', this)">💎 稳健价值池(绿灯+正EV/中赔) <span id="pVal"></span></button>
+        <button class="pool-btn upset" data-pool="UPSET" onclick="setPool('UPSET', this)">⚡ 搏冷单挑池(高赔轻注·禁进稳胆串) <span id="pUpset"></span></button>
         <button class="pool-btn" data-pool="BODAN" onclick="setPool('BODAN', this)">🎯 波胆精选(低球密集局) <span id="pBodan"></span></button>
         <button class="pool-btn risk" data-pool="RISK" onclick="setPool('RISK', this)">⚠️ 高危避坑池 <span id="pRisk"></span></button>
       </div>
@@ -371,17 +374,24 @@
 
     function getMatchPoolFlags(m) {
       const p = m.prediction;
-      if (!p || !p.confidence) return { isValue: false, isBanker: false, isBodan: false, isRisk: false, recOdds: null, top3Sum: 0 };
+      if (!p || !p.confidence) return { isValue: false, isBanker: false, isUpset: false, isBodan: false, isRisk: false, isMidHomeTrap: false, recOdds: null, top3Sum: 0 };
       const sc = p.confidence.score || 0;
       const recOdds = getMatchOddsForRec(m);
       const hasEv = !!(p.value_ev && p.value_ev.best_value);
       const top3Sum = (p.top3_scores || []).reduce((s, x) => s + (x.prob || 0), 0);
       const totXg = (p.final_home_xg || 0) + (p.final_away_xg || 0);
+      const tNote = p.traffic_note || '';
+      const isReverseCrash = tNote.includes('逆向砸盘');
+      const isConflict = tNote.includes('看法') && tNote.includes('打架');
+      // v2.2 严控真稳胆池（绿灯 + ≥75分 + 实时赔率≤1.55），杜绝浅中盘假稳胆
+      const isBanker = p.traffic_light === 'GREEN' && sc >= 75 && (!recOdds || recOdds <= 1.55);
       const isValue = p.traffic_light === 'GREEN' && sc >= 55 && ((recOdds && recOdds >= 1.75) || hasEv);
-      const isBanker = p.traffic_light === 'GREEN' && sc >= 75;
-      const isBodan = totXg > 0 && totXg <= 2.85 && top3Sum >= 0.30 && p.traffic_light !== 'RED';
-      const isRisk = p.traffic_light === 'RED' || (p.odds_trend_note || '').includes('异常变盘');
-      return { isValue, isBanker, isBodan, isRisk, recOdds, top3Sum };
+      // v2.2 独立搏冷/高赔单挑池（只适合轻注单挑，严禁进稳胆串）
+      const isUpset = !isReverseCrash && (!!p.confidence.is_upset_value || (recOdds && recOdds >= 2.15 && (hasEv || isConflict)));
+      const isBodan = totXg > 0 && totXg <= 3.05 && top3Sum >= 0.28 && p.traffic_light !== 'RED';
+      const isRisk = isReverseCrash || (p.traffic_light === 'RED' && !isUpset) || (p.odds_trend_note || '').includes('异常变盘');
+      const isMidHomeTrap = !!p.confidence.is_mid_home_trap;
+      return { isValue, isBanker, isUpset, isBodan, isRisk, isMidHomeTrap, recOdds, top3Sum };
     }
 
     function showToast(msg, ms = 4200) {
@@ -530,31 +540,38 @@
         })
         .filter(x => x.p.traffic_light !== 'RED' && !x.isConflict);
 
-      // 合法直串候选：绿灯优先，赔率 >= 1.25（剔除1.08超低赔鸡肋）
+      // v2.2 合法直串候选：赔率 >= 1.18（保留1.20~1.24真深盘强队），真稳胆优先、避开中低赔主胜陷阱
       const cleanStraight = cands
-        .filter(x => x.f.recOdds && x.f.recOdds >= 1.25)
-        .sort((a, b) => (b.p.traffic_light === 'GREEN' ? 1 : 0) - (a.p.traffic_light === 'GREEN' ? 1 : 0) || b.sc - a.sc);
+        .filter(x => x.f.recOdds && x.f.recOdds >= 1.18)
+        .sort((a, b) =>
+          (b.f.isBanker ? 1 : 0) - (a.f.isBanker ? 1 : 0) ||
+          ((b.p.traffic_light === 'GREEN' && !b.f.isMidHomeTrap) ? 1 : 0) - ((a.p.traffic_light === 'GREEN' && !a.f.isMidHomeTrap) ? 1 : 0) ||
+          (b.p.traffic_light === 'GREEN' ? 1 : 0) - (a.p.traffic_light === 'GREEN' ? 1 : 0) ||
+          b.sc - a.sc
+        );
 
       const greenOnly = cleanStraight.filter(x => x.p.traffic_light === 'GREEN');
       const cards = [];
 
       const fmtLeg = (x, useDc = false) => `
         <div class="parlay-leg" onclick="openSheet('${x.m.match_id}')">
-          <div><span class="lg-tag">${x.m.league_name}</span> <strong>${x.m.home_team_cn} vs ${x.m.away_team_cn}</strong> <span style="color:var(--muted);font-size:11px;">北京时间 ${(x.m.kickoff_bjt||'').slice(5)} · ${x.p.traffic_light==='GREEN'?'🟢':'🟡'}${x.sc.toFixed(0)}分</span></div>
+          <div><span class="lg-tag">${x.m.league_name}</span> <strong>${x.m.home_team_cn} vs ${x.m.away_team_cn}</strong> <span style="color:var(--muted);font-size:11px;">北京时间 ${(x.m.kickoff_bjt||'').slice(5)} · ${x.p.traffic_light==='GREEN'?'🟢':'🟡'}${x.sc.toFixed(0)}分${x.f.isMidHomeTrap?' ⚠️防平':''}</span></div>
           <div style="text-align:right;white-space:nowrap;">
             <strong style="color:${useDc ? '#38bdf8' : '#4ade80'};">${useDc ? x.dcSide : OUT_ZH[x.rec] + (x.f.recOdds ? ' @' + Number(x.f.recOdds).toFixed(2) : '')}</strong>
             <span style="color:var(--muted);font-size:11px;"> (${((useDc ? x.dcProb : x.recProb)*100).toFixed(0)}%)</span>
           </div>
         </div>`;
 
-      const evalStraightNote = (legs, nName, minGoodScore = 68) => {
+      const evalStraightNote = (legs, nName, minGoodScore = 70) => {
         const allGreen = legs.every(x => x.p.traffic_light === 'GREEN');
+        const hasMidTrap = legs.some(x => x.f.isMidHomeTrap);
         const minSc = Math.min(...legs.map(x => x.sc));
-        if (allGreen && minSc >= minGoodScore) {
-          return `<div class="parlay-ok">✅ 质量达标：全部为🟢绿灯高把握场次（最低 ${minSc.toFixed(0)} 分），可重点参考${nName==='4串1' ? '（4串1容错率低，仍建议轻仓娱乐）' : ''}。</div>`;
+        if (allGreen && !hasMidTrap && minSc >= minGoodScore) {
+          return `<div class="parlay-ok">✅ 质量达标：全部为🟢绿灯高把握场次（最低 ${minSc.toFixed(0)} 分，无中低赔主胜陷阱），可重点参考${nName==='4串1' ? '（4串1容错率低，仍建议轻仓娱乐）' : ''}。</div>`;
         }
         const reasons = [];
         if (!allGreen) reasons.push('包含🟡黄灯分歧场');
+        if (hasMidTrap) reasons.push('含1.50~1.80中低赔主胜易平陷阱');
         if (minSc < minGoodScore) reasons.push(`最低场把握仅 ${minSc.toFixed(0)} 分`);
         return `<div class="parlay-warn">⚠️ 实话提醒：${scopeLabel}没有特别有把握的 ${nName}（${reasons.join('、')}），以上为次优备选，不建议重注，优先缩成 2串1 或看防冷双选！</div>`;
       };
@@ -577,9 +594,9 @@
         cards.push(`<div class="parlay-card"><div class="parlay-title"><span style="color:#93c5fd;">🛡️ 稳健 2 串 1</span></div><div class="parlay-warn">⚠️ ${scopeLabel}合格场次不足 2 场，暂无特别有把握的 2 串 1，建议观望或改看「本轮全部未开赛」。</div></div>`);
       }
 
-      // 2. 稳带搏 2串1（1稳胆 + 1高赔价值单）
+      // 2. 稳带搏 2串1（1真稳胆≤1.55 + 1高赔价值单）
       const vPool = greenOnly.length >= 2 ? greenOnly : cleanStraight;
-      const banker1 = vPool.find(x => x.f.recOdds >= 1.30 && x.f.recOdds < 1.75) || vPool[0];
+      const banker1 = vPool.find(x => x.f.isBanker && x.f.recOdds >= 1.25 && x.f.recOdds <= 1.55) || vPool.find(x => x.f.recOdds >= 1.25 && x.f.recOdds < 1.60) || vPool[0];
       const value1 = vPool.find(x => banker1 && x.m.match_id !== banker1.m.match_id && x.f.recOdds >= 1.75);
       if (banker1 && value1) {
         const legs = [banker1, value1];
@@ -652,8 +669,8 @@
       const scoreSorted = cands
         .filter(x => x.top3.length >= 3 && x.totXg > 0)
         .sort((a, b) => {
-          const aGood = (a.totXg <= 2.85 && a.top3Sum >= 0.32) ? 1 : 0;
-          const bGood = (b.totXg <= 2.85 && b.top3Sum >= 0.32) ? 1 : 0;
+          const aGood = (a.totXg <= 3.05 && a.top3Sum >= 0.28) ? 1 : 0;
+          const bGood = (b.totXg <= 3.05 && b.top3Sum >= 0.28) ? 1 : 0;
           return bGood - aGood || b.top3Sum - a.top3Sum;
         });
 
@@ -674,7 +691,7 @@
         const legs = scoreSorted.slice(0, 2);
         const p1 = legs.reduce((a, x) => a * x.top1Prob, 1);
         const p3 = legs.reduce((a, x) => a * x.top3Sum, 1);
-        const strictOk = legs.every(x => x.totXg <= 2.85 && x.top3Sum >= 0.32);
+        const strictOk = legs.every(x => x.totXg <= 3.05 && x.top3Sum >= 0.28);
         cards.push(`
           <div class="parlay-card">
             <div class="parlay-title">
@@ -684,7 +701,7 @@
             ${legs.map(fmtScoreLeg).join('')}
             ${strictOk
               ? `<div class="parlay-ok">✅ 两场均属低进球密集局：建议用「3×3=9注」小包围娱乐（赔率通常 40~70 倍），轻仓以小博大。</div>`
-              : `<div class="parlay-warn">⚠️ 实话提醒：${scopeLabel}仅 ${legs.filter(x=>x.totXg<=2.85&&x.top3Sum>=0.32).length}/2 场达到黄金低比分标准，其余场次比分偏散；波胆 2串1 无特别有把握组合，建议只单买第 1 场 3 比分小包围或极小额娱乐！</div>`}
+              : `<div class="parlay-warn">⚠️ 实话提醒：${scopeLabel}仅 ${legs.filter(x=>x.totXg<=3.05&&x.top3Sum>=0.28).length}/2 场达到黄金低比分标准，其余场次比分偏散；波胆 2串1 无特别有把握组合，建议只单买第 1 场 3 比分小包围或极小额娱乐！</div>`}
           </div>`);
       }
 
@@ -694,7 +711,7 @@
         const p1 = legs.reduce((a, x) => a * x.top1Prob, 1);
         const p2 = legs.reduce((a, x) => a * x.top2Sum, 1);
         const p3 = legs.reduce((a, x) => a * x.top3Sum, 1);
-        const goodCnt = legs.filter(x => x.totXg <= 2.85 && x.top3Sum >= 0.32).length;
+        const goodCnt = legs.filter(x => x.totXg <= 3.05 && x.top3Sum >= 0.28).length;
         cards.push(`
           <div class="parlay-card" style="grid-column:1/-1;">
             <div class="parlay-title">
@@ -796,18 +813,20 @@
         (curStatus === 'ALL' || (curStatus === 'STARTED' ? m.status !== 'SCHEDULED' : m.status === curStatus))
       );
 
-      // 实时刷新五大策略池计数
-      let nVal = 0, nBanker = 0, nBodan = 0, nRisk = 0;
+      // 实时刷新六大策略池计数（v2.2 新增独立搏冷单挑池）
+      let nVal = 0, nBanker = 0, nUpset = 0, nBodan = 0, nRisk = 0;
       baseList.forEach(m => {
         const f = getMatchPoolFlags(m);
         if (f.isValue) nVal++;
         if (f.isBanker) nBanker++;
+        if (f.isUpset) nUpset++;
         if (f.isBodan) nBodan++;
         if (f.isRisk) nRisk++;
       });
       document.getElementById('pAll').textContent = `(${baseList.length})`;
       document.getElementById('pVal').textContent = `(${nVal})`;
       document.getElementById('pBanker').textContent = `(${nBanker})`;
+      if (document.getElementById('pUpset')) document.getElementById('pUpset').textContent = `(${nUpset})`;
       if (document.getElementById('pBodan')) document.getElementById('pBodan').textContent = `(${nBodan})`;
       document.getElementById('pRisk').textContent = `(${nRisk})`;
 
@@ -816,6 +835,7 @@
         const f = getMatchPoolFlags(m);
         if (curPool === 'VALUE') return f.isValue;
         if (curPool === 'BANKER') return f.isBanker;
+        if (curPool === 'UPSET') return f.isUpset;
         if (curPool === 'BODAN') return f.isBodan;
         if (curPool === 'RISK') return f.isRisk;
         return true;
@@ -852,7 +872,7 @@
           <div class="card" onclick="openSheet('${m.match_id}')">
             ${c ? `
               <div class="rank-bar">
-                <span><strong style="color:#38bdf8;">${sort==='confidence'?'No.'+(idx+1)+' ':''}${c.stars}</strong> 把握度 <strong>${c.score.toFixed(0)}分</strong> ${flags.isValue ? '<span class="tag-val">💎价值单挑</span>' : ''} ${flags.isBanker ? '<span class="tag-banker">🛡️稳胆</span>' : ''}</span>
+                <span><strong style="color:#38bdf8;">${sort==='confidence'?'No.'+(idx+1)+' ':''}${c.stars}</strong> 把握度 <strong>${c.score.toFixed(0)}分</strong> ${flags.isBanker ? '<span class="tag-banker">🛡️真稳胆</span>' : ''} ${flags.isValue ? '<span class="tag-val">💎价值单挑</span>' : ''} ${flags.isUpset ? '<span class="tag-upset">⚡搏冷单挑(轻注)</span>' : ''} ${flags.isMidHomeTrap ? '<span class="tag-inj">⚠️主胜防平</span>' : ''}</span>
                 <span style="color:var(--muted);font-size:11px;">${c.tier}</span>
               </div>` : ''}
             <div class="mc-meta">
@@ -1012,8 +1032,19 @@
       ).join(' ');
       const roiBlock = rs.flat_profit != null
         ? `<div class="pill-row" style="margin-top:6px;">
-             <span class="pill" style="border-color:${rs.flat_profit>=0?'#22c55e':'#ef4444'};">💰 每场均注100元：累计 <strong style="color:${rs.flat_profit>=0?'#4ade80':'#f87171'};">${rs.flat_profit>=0?'+':''}${rs.flat_profit}元 · 回报率(ROI) ${rs.flat_roi>=0?'+':''}${rs.flat_roi}%</strong></span>
+             <span class="pill" style="border-color:${rs.flat_profit>=0?'#22c55e':'#ef4444'};">💰 单场均注100元：累计 <strong style="color:${rs.flat_profit>=0?'#4ade80':'#f87171'};">${rs.flat_profit>=0?'+':''}${rs.flat_profit}元 · 回报率(ROI) ${rs.flat_roi>=0?'+':''}${rs.flat_roi}%</strong></span>
              ${rs.high_tier_profit != null ? `<span class="pill" style="border-color:${rs.high_tier_profit>=0?'#22c55e':'#f59e0b'};">⭐ 仅跟高把握(≥68分)：<strong style="color:${rs.high_tier_profit>=0?'#4ade80':'#fbbf24'};">${rs.high_tier_profit>=0?'+':''}${rs.high_tier_profit}元 · 回报率(ROI) ${rs.high_tier_roi>=0?'+':''}${rs.high_tier_roi}%</strong></span>` : ''}
+           </div>`
+        : '';
+      const pr = rs.parlay_review || {};
+      const prTotals = pr.totals || [];
+      const prByDay = pr.by_day || {};
+      const parlayTotalBlock = prTotals.length
+        ? `<div style="margin-top:8px;padding-top:8px;border-top:1px dashed var(--border);">
+             <div style="font-size:12px;font-weight:700;color:#38bdf8;margin-bottom:5px;">🧩 累计配串实战战绩（按每天赛前预测原样核对 · 每单均注100元）</div>
+             <div class="pill-row">
+               ${prTotals.map(t => `<span class="pill" style="border-color:${t.profit!=null?(t.profit>=0?'#22c55e':'#ef4444'):'var(--border)'};">${t.name}：<strong>${t.hits}/${t.days}天(${(t.acc*100).toFixed(0)}%)</strong>${t.profit!=null?` · <strong style="color:${t.profit>=0?'#4ade80':'#f87171'};">${t.profit>=0?'+':''}${t.profit}元</strong>`:''}</span>`).join('')}
+             </div>
            </div>`
         : '';
       document.getElementById('revSummary').innerHTML = `
@@ -1022,6 +1053,7 @@
         3个候选比分猜中 <strong>${rs.top3_hits} 场 (${(rs.top3_acc*100).toFixed(1)}%)</strong>（第1首选直接猜中 <strong>${rs.exact_top1_hits}</strong> 场）
         <div class="pill-row" style="margin-top:8px;">${tiers}</div>
         ${roiBlock}
+        ${parlayTotalBlock}
       `;
       const attrZh = { ACCURATE: '✅ 准确猜中', VARIANCE_LUCK: '🎲 场面占优/前75分钟红牌', MODEL_OR_INTEL_MISS: '❌ 模型/情报需改进' };
 
@@ -1042,6 +1074,31 @@
         const dHighHits = dHigh.filter(x => x.outcome_hit).length;
         const dProfitArr = dayItems.filter(x => x.flat_profit != null);
         const dProfit = dProfitArr.length ? dProfitArr.reduce((s, x) => s + x.flat_profit, 0) : null;
+        const dayParlays = prByDay[day] || [];
+        const dayParlayHtml = dayParlays.length ? `
+          <div class="parlay-wrap" style="margin-bottom:10px;border-color:rgba(168,85,247,.38);">
+            <div style="font-size:13px;font-weight:800;color:#d8b4fe;margin-bottom:8px;">🧩 ${day} 推荐配串实战核对（赛前预测原样还原）</div>
+            <div class="parlay-grid">
+              ${dayParlays.map(pl => `
+                <div class="parlay-card" style="border-color:${pl.hit?'rgba(34,197,94,.5)':'rgba(239,68,68,.35)'};">
+                  <div class="parlay-title">
+                    <span>${pl.icon} ${pl.name}</span>
+                    <span>
+                      <strong style="color:${pl.hit?'#4ade80':'#f87171'};">${pl.hit?'✅ 红单命中':'❌ 黑单未中'}</strong>
+                      ${pl.combined_odds ? `<span class="pill" style="margin-left:4px;">${pl.combined_odds}倍</span>` : ''}
+                      ${pl.profit != null ? `<strong style="margin-left:5px;color:${pl.profit>=0?'#4ade80':'#f87171'};">${pl.profit>=0?'+':''}${pl.profit}元</strong>` : ''}
+                    </span>
+                  </div>
+                  ${pl.legs.map(lg => `
+                    <div class="parlay-leg" style="cursor:default;">
+                      <div><span class="lg-tag">${lg.league}</span> <strong>${lg.match}</strong> <span style="color:var(--muted);font-size:11px;">(${lg.conf}分)</span></div>
+                      <div style="white-space:nowrap;"><span>${lg.pick}</span> → <strong style="color:${lg.hit?'#4ade80':'#f87171'};">${lg.score} ${lg.hit?'✅':'❌'}</strong></div>
+                    </div>
+                  `).join('')}
+                </div>
+              `).join('')}
+            </div>
+          </div>` : '';
 
         return `
           <div class="day-group">
@@ -1050,9 +1107,10 @@
               <span style="font-size:12px;font-weight:600;color:var(--accent);">
                 当日命中 <strong>${dHits}/${dayItems.length} (${dAcc}%)</strong>
                 ${dHigh.length ? ` · 高把握 ${dHighHits}/${dHigh.length}` : ''}
-                ${dProfit != null ? ` · 均注100元 <strong style="color:${dProfit>=0?'#4ade80':'#f87171'};">${dProfit>=0?'+':''}${dProfit.toFixed(1)}元</strong>` : ''}
+                ${dProfit != null ? ` · 单场均注100元 <strong style="color:${dProfit>=0?'#4ade80':'#f87171'};">${dProfit>=0?'+':''}${dProfit.toFixed(1)}元</strong>` : ''}
               </span>
             </div>
+            ${dayParlayHtml}
             ${dayItems.map((r, idx) => `
               <div class="box">
                 <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;gap:6px;flex-wrap:wrap;">
