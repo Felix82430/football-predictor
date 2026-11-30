@@ -1515,25 +1515,36 @@ MOBILE_HTML = r"""<!DOCTYPE html>
               </span>
             </div>
             ${dayParlayHtml}
-            ${dayItems.map((r, idx) => `
+            ${dayItems.map((r, idx) => {
+              const outPill = r.outcome_hit
+                ? `<span class="tag-val">胜平负 ✅猜中</span>`
+                : `<span class="pill" style="border-color:rgba(239,68,68,.55);color:#f87171;font-weight:700;">胜平负 ❌未中${r.attribution_type==='VARIANCE_LUCK'?'(🎲运气/红牌)':''}</span>`;
+              const scorePill = r.exact_top1_hit
+                ? `<span class="tag-upset" style="border-color:#facc15;color:#fde047;">🎯 第1首选比分直中</span>`
+                : (r.top3_score_hit
+                    ? `<span class="tag-upset">🎯 前3比分猜中</span>`
+                    : `<span class="pill" style="border-color:rgba(148,163,184,.4);color:#94a3b8;font-weight:700;">比分 ❌未中</span>`);
+              const actSc = `${r.actual_home_score}-${r.actual_away_score}`;
+              const top3Pretty = (r.top3_scores||[]).map(x => x.score === actSc ? `<strong style="color:#4ade80;text-decoration:underline;">${x.score}✓</strong>` : x.score).join(' / ');
+              return `
               <div class="box card-lg-${r.league_code}">
                 <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;gap:6px;flex-wrap:wrap;">
                   <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                     ${renderLgBadge(r.league_code, r.league_name)}
                     <span class="lg-tag">No.${idx+1} · ${(r.confidence_score||0).toFixed(0)}分</span>
-                    <strong style="font-size:15px;">${r.home_team_cn} <span style="color:${r.outcome_hit?'#4ade80':'#f87171'};">${r.actual_home_score}-${r.actual_away_score}</span> ${r.away_team_cn}</strong>
+                    <strong style="font-size:15px;">${r.home_team_cn} <span style="color:${r.outcome_hit?'#4ade80':'#f87171'};">${actSc}</span> ${r.away_team_cn}</strong>
                   </div>
-                  <span style="font-size:12px;font-weight:700;color:${r.outcome_hit?'#4ade80':'#fbbf24'};">${attrZh[r.attribution_type]||r.attribution_type}</span>
+                  <div style="display:flex;gap:5px;flex-wrap:wrap;align-items:center;">${outPill}${scorePill}</div>
                 </div>
                 <div style="font-size:12px;color:var(--muted);margin-bottom:4px;">
                   北京时间 ${r.kickoff_bjt || ''} · 主推单选 <strong style="color:#fff;">${OUT_ZH[r.recommended_outcome]}${r.used_odds ? ` @${r.used_odds}` : ''}</strong>
                   ${r.flat_profit != null ? ` · 均注100元 <strong style="color:${r.flat_profit>=0?'#4ade80':'#f87171'};">${r.flat_profit>=0?'+':''}${r.flat_profit}元</strong>` : ''}
-                  · 前3比分: ${(r.top3_scores||[]).map(x=>x.score).join('/')} ${r.top3_score_hit?'🎯中Top3':''}
+                  · 赛前前3比分：${top3Pretty || '-'}（${r.exact_top1_hit?'🎯第1首选直中':(r.top3_score_hit?'🎯命中前3':'❌未中')}）
                 </div>
                 <div style="font-size:12px;">${r.root_cause_analysis}</div>
                 <div style="font-size:11px;color:var(--accent);margin-top:4px;">建议：${r.tuning_suggestion||'-'}</div>
-              </div>
-            `).join('')}
+              </div>`;
+            }).join('')}
           </div>
         `;
       }).join('');

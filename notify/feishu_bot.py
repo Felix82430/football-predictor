@@ -308,12 +308,13 @@ def build_review_report_card(summary: Dict[str, Any], reviews: List[Dict[str, An
     elements.append({"tag": "hr"})
 
     for idx, r in enumerate(reviews[:9], 1):
-        icon = "✅" if r["outcome_hit"] else ("🎲" if r["attribution_type"] == "VARIANCE_LUCK" else "❌")
-        top3_tag = "🎯命中前3比分(Top3)" if r["top3_score_hit"] else ""
+        out_tag = "胜平负✅猜中" if r["outcome_hit"] else ("胜平负❌未中(🎲运气/红牌)" if r["attribution_type"] == "VARIANCE_LUCK" else "胜平负❌未中")
+        score_tag = "🎯第1首选比分直中" if r.get("exact_top1_hit") else ("🎯前3比分猜中" if r["top3_score_hit"] else "比分❌未中")
         conf_txt = f"把握{(r.get('confidence_score') or 0):.0f}分"
         pft_txt = f" | 均注100元 {r['flat_profit']:+.1f}元" if r.get("flat_profit") is not None else ""
         md = (
-            f"{icon} **No.{idx}（{conf_txt}）[{r['league_name']}] {r['home_team_cn']} {r['actual_home_score']}-{r['actual_away_score']} {r['away_team_cn']}** {top3_tag}{pft_txt}\n"
+            f"**No.{idx}（{conf_txt}）[{r['league_name']}] {r['home_team_cn']} {r['actual_home_score']}-{r['actual_away_score']} {r['away_team_cn']}**\n"
+            f"• 核对结果：**{out_tag}** ｜ **{score_tag}**{pft_txt}\n"
             f"• 复盘：{r['root_cause_analysis']}\n"
             f"• 改进建议：{r.get('tuning_suggestion', '')}"
         )

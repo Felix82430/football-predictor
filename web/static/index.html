@@ -1236,18 +1236,28 @@
           </div>
           ${dayParlayHtml}
           <table>
-            <thead><tr><th>排位/把握</th><th>赛事与对阵</th><th>赛前主推 / 赔率</th><th>实际比分</th><th>归因判定</th><th>复盘原因与改进建议</th></tr></thead>
+            <thead><tr><th>排位/把握</th><th>赛事与对阵</th><th>赛前主推 / 赔率 / 前3比分</th><th>实际比分与命中明牌</th><th>归因判定</th><th>复盘原因与改进建议</th></tr></thead>
             <tbody>
-              ${list.map((r, idx) => `
+              ${list.map((r, idx) => {
+                const actSc = `${r.actual_home_score}-${r.actual_away_score}`;
+                const outBadge = r.outcome_hit
+                  ? `<span class="tag-val">胜平负 ✅猜中</span>`
+                  : `<span style="color:#f87171;font-size:11px;font-weight:700;">胜平负 ❌未中</span>`;
+                const scBadge = r.exact_top1_hit
+                  ? `<span class="tag-upset" style="border-color:#facc15;color:#fde047;">🎯第1首选直中</span>`
+                  : (r.top3_score_hit
+                      ? `<span class="tag-upset">🎯前3比分猜中</span>`
+                      : `<span style="color:#94a3b8;font-size:11px;font-weight:700;">比分 ❌未中</span>`);
+                return `
                 <tr>
                   <td><strong style="color:#38bdf8;">No.${idx+1}</strong><br/><span class="score-chip">${(r.confidence_score||0).toFixed(0)}分</span></td>
                   <td>${renderLgBadge(r.league_code, r.league_name)}<br/><strong>${r.home_team_cn} vs ${r.away_team_cn}</strong><br/><span style="color:var(--muted);font-size:11px;">${r.kickoff_bjt}</span></td>
-                  <td>主推 ${r.recommended_outcome}${r.used_odds ? ` @${r.used_odds}` : ''}<br/>${r.flat_profit != null ? `<span style="color:${r.flat_profit>=0?'#4ade80':'#f87171'};font-weight:700;">${r.flat_profit>=0?'+':''}${r.flat_profit}元</span><br/>` : ''}<span style="color:var(--muted);font-size:12px;">${(r.top3_scores||[]).map(x=>x.score).join('/')}</span></td>
-                  <td><strong style="font-size:16px;color:${r.outcome_hit?'#4ade80':'#f87171'};">${r.actual_home_score} - ${r.actual_away_score}</strong><br/>${r.top3_score_hit ? '<span style="color:#38bdf8;font-size:11px;">🎯中Top3</span>':''}</td>
+                  <td>主推 ${r.recommended_outcome}${r.used_odds ? ` @${r.used_odds}` : ''}<br/>${r.flat_profit != null ? `<span style="color:${r.flat_profit>=0?'#4ade80':'#f87171'};font-weight:700;">${r.flat_profit>=0?'+':''}${r.flat_profit}元</span><br/>` : ''}<span style="color:var(--muted);font-size:12px;">前3: ${(r.top3_scores||[]).map(x=>x.score===actSc?`<strong style="color:#4ade80;">${x.score}✓</strong>`:x.score).join('/')}</span></td>
+                  <td><strong style="font-size:16px;color:${r.outcome_hit?'#4ade80':'#f87171'};">${actSc}</strong><br/><div style="display:flex;flex-direction:column;gap:3px;margin-top:3px;">${outBadge}${scBadge}</div></td>
                   <td>${attrLabel[r.attribution_type] || r.attribution_type}<br/><span style="color:var(--muted);font-size:11px;">红牌：${r.red_cards_note || '无'}</span></td>
                   <td>${r.root_cause_analysis}<div style="color:#38bdf8;font-size:12px;margin-top:4px;">建议：${r.tuning_suggestion || '-'}</div></td>
-                </tr>
-              `).join('')}
+                </tr>`;
+              }).join('')}
             </tbody>
           </table>
         `;
