@@ -254,10 +254,22 @@ def build_review_report_card(summary: Dict[str, Any], reviews: List[Dict[str, An
         else ""
     )
 
+    split_lines = []
+    us = summary.get("ucl_summary")
+    ts = summary.get("top5_summary")
+    if us:
+        u_p = f" · 均注100元 {us['flat_profit']:+.1f}元(ROI {us['flat_roi']:+.1f}%)" if us.get("flat_profit") is not None else ""
+        split_lines.append(f"⭐ **欧冠专属**：{us['hits']}/{us['total']}（{us['acc']*100:.1f}%）· Top3 {us['top3_hits']}/{us['total']}{u_p}")
+    if ts:
+        t_p = f" · 均注100元 {ts['flat_profit']:+.1f}元(ROI {ts['flat_roi']:+.1f}%)" if ts.get("flat_profit") is not None else ""
+        split_lines.append(f"🌍 **五大联赛**：{ts['hits']}/{ts['total']}（{ts['acc']*100:.1f}%）· Top3 {ts['top3_hits']}/{ts['total']}{t_p}")
+    split_md = ("\n" + "\n".join(split_lines)) if split_lines else ""
+
     header_md = (
         f"**累计复盘场次**：**{summary['total']}** 场{gr_md}\n"
         f"**胜平负单选(3选1)命中率**：**{summary['outcome_acc']*100:.1f}%**（{summary['outcome_hits']}/{summary['total']}）\n"
-        f"**前3候选比分(Top3)猜中**：**{summary['top3_acc']*100:.1f}%**（{summary['top3_hits']}/{summary['total']}，第1首选直中 {summary['exact_top1_hits']} 场）\n"
+        f"**前3候选比分(Top3)猜中**：**{summary['top3_acc']*100:.1f}%**（{summary['top3_hits']}/{summary['total']}，第1首选直中 {summary['exact_top1_hits']} 场）"
+        f"{split_md}\n"
         f"**没猜中的原因拆解**：场面占优/前75分钟红牌运气差 {summary['luck_misses']} 场 | 模型需改进 {summary['model_misses']} 场 | 黄红灯提前避雷 {summary['upset_saves']} 次"
         f"{tier_md}{roi_md}{clv_md}"
     )

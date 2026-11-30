@@ -432,8 +432,46 @@ MOBILE_HTML = r"""<!DOCTYPE html>
       padding: 4px 8px; border-radius: 7px; margin-bottom: 8px; font-size: 12px;
       background: rgba(56,189,248,.10); border: 1px solid rgba(56,189,248,.24);
     }
-    .mc-meta { display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: var(--muted); margin-bottom: 8px; }
-    .lg-tag { background: rgba(56,189,248,.15); color: var(--accent); padding: 1px 7px; border-radius: 5px; font-weight: 700; }
+    .mc-meta { display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: var(--muted); margin-bottom: 8px; gap: 6px; flex-wrap: wrap; }
+    .lg-tag { background: rgba(56,189,248,.15); color: var(--accent); padding: 2px 8px; border-radius: 6px; font-weight: 800; font-size: 12px; }
+    /* v2.4 六大赛事专属耀眼高亮配色徽章 + 卡片左侧色条，一眼分辨什么比赛 */
+    .lg-badge {
+      display: inline-flex; align-items: center; gap: 3px;
+      font-size: 13px; font-weight: 900; padding: 3px 10px; border-radius: 7px;
+      letter-spacing: 0.4px; line-height: 1.25; box-shadow: 0 2px 8px rgba(0,0,0,.35);
+      vertical-align: middle; white-space: nowrap;
+    }
+    .lg-badge.sm { font-size: 11px; padding: 2px 7px; border-radius: 5px; box-shadow: none; }
+    .lg-UCL { background: linear-gradient(135deg, #3b0764, #6d28d9); color: #fde047; border: 1.5px solid #facc15; text-shadow: 0 1px 3px rgba(0,0,0,.6); }
+    .lg-EPL { background: linear-gradient(135deg, #6b21a8, #db2777); color: #ffffff; border: 1.5px solid #f472b6; }
+    .lg-LALIGA { background: linear-gradient(135deg, #991b1b, #ea580c); color: #ffffff; border: 1.5px solid #fb923c; }
+    .lg-SERIEA { background: linear-gradient(135deg, #1e3a8a, #0284c7); color: #ffffff; border: 1.5px solid #38bdf8; }
+    .lg-BUNDESLIGA { background: linear-gradient(135deg, #7f1d1d, #b45309); color: #fef08a; border: 1.5px solid #facc15; }
+    .lg-LIGUE1 { background: linear-gradient(135deg, #065f46, #059669); color: #ffffff; border: 1.5px solid #34d399; }
+    .card-lg-UCL { border-left: 4px solid #facc15 !important; }
+    .card-lg-EPL { border-left: 4px solid #ec4899 !important; }
+    .card-lg-LALIGA { border-left: 4px solid #f97316 !important; }
+    .card-lg-SERIEA { border-left: 4px solid #38bdf8 !important; }
+    .card-lg-BUNDESLIGA { border-left: 4px solid #eab308 !important; }
+    .card-lg-LIGUE1 { border-left: 4px solid #10b981 !important; }
+    .comp-split-grid { display: grid; grid-template-columns: 1fr; gap: 10px; margin: 10px 0; }
+    @media (min-width: 720px) { .comp-split-grid { grid-template-columns: 1fr 1fr; } }
+    .comp-card { border-radius: 10px; padding: 11px 13px; background: rgba(11,17,32,.75); }
+    .comp-card.ucl { border: 1.5px solid rgba(250,204,21,.55); background: linear-gradient(135deg, rgba(59,7,100,.42), rgba(17,26,46,.92)); }
+    .comp-card.top5 { border: 1.5px solid rgba(56,189,248,.48); background: linear-gradient(135deg, rgba(14,116,144,.22), rgba(17,26,46,.92)); }
+    .day-head.ucl-head {
+      background: linear-gradient(90deg, rgba(109,40,217,.45), rgba(59,7,100,.55), rgba(17,26,46,.95));
+      border: 1.5px solid rgba(250,204,21,.62); color: #fde047;
+    }
+    .rev-scope-bar { display: flex; gap: 7px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
+    .rev-tab {
+      padding: 7px 14px; border-radius: 9px; font-size: 13px; font-weight: 800; cursor: pointer;
+      background: var(--panel); border: 1px solid var(--border); color: var(--muted); transition: .15s;
+    }
+    .rev-tab:hover { color: #fff; border-color: var(--accent); }
+    .rev-tab.active { background: #1d4ed8; color: #fff; border-color: #3b82f6; }
+    .rev-tab.active.ucl-tab { background: linear-gradient(135deg, #4c1d95, #7c3aed); color: #fde047; border-color: #facc15; }
+    .rev-tab.active.top5-tab { background: linear-gradient(135deg, #0369a1, #2563eb); color: #fff; border-color: #38bdf8; }
     .teams { display: flex; justify-content: space-between; align-items: center; font-size: 16px; font-weight: 800; gap: 6px; margin-bottom: 8px; }
     .vs-pill { font-size: 14px; padding: 2px 9px; border-radius: 7px; background: #1e293b; font-family: Consolas, monospace; }
 
@@ -542,21 +580,32 @@ MOBILE_HTML = r"""<!DOCTYPE html>
         <div class="parlay-grid" id="parlayGrid"></div>
       </div>
       <div class="scroll-row" id="lgChips">
-        <span class="chip active" onclick="setLg('ALL', this)">全部</span>
-        <span class="chip" onclick="setLg('UCL', this)">欧冠</span>
-        <span class="chip" onclick="setLg('EPL', this)">英超</span>
-        <span class="chip" onclick="setLg('LALIGA', this)">西甲</span>
-        <span class="chip" onclick="setLg('SERIEA', this)">意甲</span>
-        <span class="chip" onclick="setLg('BUNDESLIGA', this)">德甲</span>
-        <span class="chip" onclick="setLg('LIGUE1', this)">法甲</span>
+        <span class="chip active" onclick="setLg('ALL', this)">🏆 全部</span>
+        <span class="chip" onclick="setLg('UCL', this)">⭐ 欧冠</span>
+        <span class="chip" onclick="setLg('EPL', this)">🦁 英超</span>
+        <span class="chip" onclick="setLg('LALIGA', this)">🔥 西甲</span>
+        <span class="chip" onclick="setLg('SERIEA', this)">🛡️ 意甲</span>
+        <span class="chip" onclick="setLg('BUNDESLIGA', this)">⚡ 德甲</span>
+        <span class="chip" onclick="setLg('LIGUE1', this)">⚜️ 法甲</span>
       </div>
       <div class="match-grid" id="matchGrid"></div>
     </div>
 
     <!-- Tab 2: 每日复盘 -->
     <div id="tab-reviews" class="section">
+      <div class="rev-scope-bar" id="revScopeBar">
+        <button class="rev-tab active" data-rscope="ALL" onclick="setRevScope('ALL', this)">🏆 全部赛事复盘 <span id="rcAll"></span></button>
+        <button class="rev-tab ucl-tab" data-rscope="UCL" onclick="setRevScope('UCL', this)">⭐ 欧冠专属复盘 <span id="rcUcl"></span></button>
+        <button class="rev-tab top5-tab" data-rscope="TOP5" onclick="setRevScope('TOP5', this)">🌍 五大联赛复盘 <span id="rcTop5"></span></button>
+        <span style="width:1px;height:18px;background:var(--border);margin:0 2px;"></span>
+        <button class="rev-tab" style="padding:5px 10px;font-size:12px;" data-rscope="EPL" onclick="setRevScope('EPL', this)">🦁 英超</button>
+        <button class="rev-tab" style="padding:5px 10px;font-size:12px;" data-rscope="LALIGA" onclick="setRevScope('LALIGA', this)">🔥 西甲</button>
+        <button class="rev-tab" style="padding:5px 10px;font-size:12px;" data-rscope="SERIEA" onclick="setRevScope('SERIEA', this)">🛡️ 意甲</button>
+        <button class="rev-tab" style="padding:5px 10px;font-size:12px;" data-rscope="BUNDESLIGA" onclick="setRevScope('BUNDESLIGA', this)">⚡ 德甲</button>
+        <button class="rev-tab" style="padding:5px 10px;font-size:12px;" data-rscope="LIGUE1" onclick="setRevScope('LIGUE1', this)">⚜️ 法甲</button>
+      </div>
       <div class="box">
-        <h4>📊 实盘战绩与按星级分层命中率</h4>
+        <h4>📊 实盘战绩总览（⭐ 欧冠与 🌍 五大联赛独立核算）</h4>
         <div id="revSummary" style="font-size:13px;"></div>
       </div>
       <div id="revCards"></div>
@@ -623,8 +672,33 @@ MOBILE_HTML = r"""<!DOCTYPE html>
     let curStatus = 'SCHEDULED';
     let curPool = 'ALL';
     let curParlayScope = 'ALL';
+    let curRevScope = 'ALL';
     const OUT_ZH = { H: '主胜', D: '平局', A: '客胜' };
     const LIGHT_ZH = { GREEN: '🟢 稳健一致', YELLOW: '🟡 留意分歧', RED: '🔴 高危红灯' };
+    const LG_META = {
+      UCL: { icon: '⭐', name: '欧冠' },
+      EPL: { icon: '🦁', name: '英超' },
+      LALIGA: { icon: '🔥', name: '西甲' },
+      SERIEA: { icon: '🛡️', name: '意甲' },
+      BUNDESLIGA: { icon: '⚡', name: '德甲' },
+      LIGUE1: { icon: '⚜️', name: '法甲' },
+    };
+    const LG_NAME_TO_CODE = { '欧冠': 'UCL', '英超': 'EPL', '西甲': 'LALIGA', '意甲': 'SERIEA', '德甲': 'BUNDESLIGA', '法甲': 'LIGUE1' };
+
+    function renderLgBadge(code, name, sm = false) {
+      const c = code || LG_NAME_TO_CODE[name] || '';
+      const meta = LG_META[c];
+      const label = meta ? `${meta.icon} ${meta.name}` : (name || c || '赛事');
+      const cls = meta ? `lg-badge lg-${c}${sm ? ' sm' : ''}` : `lg-tag`;
+      return `<span class="${cls}">${label}</span>`;
+    }
+
+    function setRevScope(sc, btn) {
+      curRevScope = sc;
+      document.querySelectorAll('#revScopeBar .rev-tab').forEach(b => b.classList.remove('active'));
+      if (btn) btn.classList.add('active');
+      renderReviews();
+    }
 
     function setParlayScope(sc, btn) {
       curParlayScope = sc;
@@ -826,7 +900,7 @@ MOBILE_HTML = r"""<!DOCTYPE html>
 
       const fmtLeg = (x, useDc = false) => `
         <div class="parlay-leg" onclick="openSheet('${x.m.match_id}')">
-          <div><span class="lg-tag">${x.m.league_name}</span> <strong>${x.m.home_team_cn} vs ${x.m.away_team_cn}</strong> <span style="color:var(--muted);font-size:11px;">北京时间 ${(x.m.kickoff_bjt||'').slice(5)} · ${x.p.traffic_light==='GREEN'?'🟢':'🟡'}${x.sc.toFixed(0)}分${x.f.isMidHomeTrap?' ⚠️防平':''}</span></div>
+          <div>${renderLgBadge(x.m.league_code, x.m.league_name, true)} <strong>${x.m.home_team_cn} vs ${x.m.away_team_cn}</strong> <span style="color:var(--muted);font-size:11px;">北京时间 ${(x.m.kickoff_bjt||'').slice(5)} · ${x.p.traffic_light==='GREEN'?'🟢':'🟡'}${x.sc.toFixed(0)}分${x.f.isMidHomeTrap?' ⚠️防平':''}</span></div>
           <div style="text-align:right;white-space:nowrap;">
             <strong style="color:${useDc ? '#38bdf8' : '#4ade80'};">${useDc ? x.dcSide : OUT_ZH[x.rec] + (x.f.recOdds ? ' @' + Number(x.f.recOdds).toFixed(2) : '')}</strong>
             <span style="color:var(--muted);font-size:11px;"> (${((useDc ? x.dcProb : x.recProb)*100).toFixed(0)}%)</span>
@@ -932,7 +1006,7 @@ MOBILE_HTML = r"""<!DOCTYPE html>
       const fmtScoreLeg = (x) => `
         <div class="parlay-leg" onclick="openSheet('${x.m.match_id}')">
           <div>
-            <span class="lg-tag">${x.m.league_name}</span> <strong>${x.m.home_team_cn} vs ${x.m.away_team_cn}</strong>
+            ${renderLgBadge(x.m.league_code, x.m.league_name, true)} <strong>${x.m.home_team_cn} vs ${x.m.away_team_cn}</strong>
             <span style="color:var(--muted);font-size:11px;">北京时间 ${(x.m.kickoff_bjt||'').slice(5)} · 预计总球(xG) ${x.totXg.toFixed(2)}</span>
           </div>
           <div style="display:flex;gap:4px;flex-wrap:wrap;align-items:center;">
@@ -1124,14 +1198,14 @@ MOBILE_HTML = r"""<!DOCTYPE html>
         const ev = p && p.value_ev && p.value_ev.best_value;
 
         return `
-          <div class="card" onclick="openSheet('${m.match_id}')">
+          <div class="card card-lg-${m.league_code}" onclick="openSheet('${m.match_id}')">
             ${c ? `
               <div class="rank-bar">
                 <span><strong style="color:#38bdf8;">${sort==='confidence'?'No.'+(idx+1)+' ':''}${c.stars}</strong> 把握度 <strong>${c.score.toFixed(0)}分</strong> ${flags.isBanker ? '<span class="tag-banker">🛡️真稳胆</span>' : ''} ${flags.isValue ? '<span class="tag-val">💎价值单挑</span>' : ''} ${flags.isUpset ? '<span class="tag-upset">⚡搏冷单挑(轻注)</span>' : ''} ${flags.isMidHomeTrap ? '<span class="tag-inj">⚠️主胜防平</span>' : ''}</span>
                 <span style="color:var(--muted);font-size:11px;">${c.tier}</span>
               </div>` : ''}
             <div class="mc-meta">
-              <div><span class="lg-tag">${m.league_name}</span> &nbsp;北京时间 ${m.kickoff_bjt} ${p && p.is_locked ? '<span style="color:#38bdf8;font-weight:700;">🔒锁盘</span>' : ''}</div>
+              <div>${renderLgBadge(m.league_code, m.league_name)} &nbsp;北京时间 ${m.kickoff_bjt} ${p && p.is_locked ? '<span style="color:#38bdf8;font-weight:700;">🔒锁盘</span>' : ''}</div>
               <div>${p ? `<span class="light-${p.traffic_light}">${LIGHT_ZH[p.traffic_light] || ''}</span>` : '<span style="color:var(--muted);">待云端更新</span>'}</div>
             </div>
             <div class="teams">
@@ -1208,7 +1282,7 @@ MOBILE_HTML = r"""<!DOCTYPE html>
       sheet.innerHTML = `
         <div class="sheet-head">
           <div>
-            <div style="font-size:11px;color:var(--accent);">${m.league_name} · ${m.kickoff_bjt} · ${m.venue||''}</div>
+            <div style="font-size:12px;color:var(--accent);display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:4px;">${renderLgBadge(m.league_code, m.league_name)} <span>北京时间 ${m.kickoff_bjt} · ${m.venue||''}</span></div>
             <div style="font-size:18px;font-weight:800;">${m.home_team_cn} vs ${m.away_team_cn}</div>
           </div>
           <button class="btn" onclick="closeSheet()">✕ 关闭</button>
@@ -1273,75 +1347,129 @@ MOBILE_HTML = r"""<!DOCTYPE html>
 
     function renderReviews() {
       const rs = DATA.reviews.summary;
-      const items = DATA.reviews.items || [];
+      const allItems = DATA.reviews.items || [];
       if (!rs || !rs.total) {
         document.getElementById('revSummary').textContent = '暂无已完场复盘记录';
         return;
       }
-      const tiers = Object.entries(rs.tier_stats || {}).map(([k,v]) =>
-        `<span class="pill">${k}：<strong>${v.hits}/${v.total} (${(v.acc*100).toFixed(1)}%)</strong></span>`
-      ).join(' ');
-      const roiBlock = rs.flat_profit != null
-        ? `<div class="pill-row" style="margin-top:6px;">
-             <span class="pill" style="border-color:${rs.flat_profit>=0?'#22c55e':'#ef4444'};">💰 单场均注100元：累计 <strong style="color:${rs.flat_profit>=0?'#4ade80':'#f87171'};">${rs.flat_profit>=0?'+':''}${rs.flat_profit}元 · 回报率(ROI) ${rs.flat_roi>=0?'+':''}${rs.flat_roi}%</strong></span>
-             ${rs.high_tier_profit != null ? `<span class="pill" style="border-color:${rs.high_tier_profit>=0?'#22c55e':'#f59e0b'};">⭐ 仅跟高把握(≥68分)：<strong style="color:${rs.high_tier_profit>=0?'#4ade80':'#fbbf24'};">${rs.high_tier_profit>=0?'+':''}${rs.high_tier_profit}元 · 回报率(ROI) ${rs.high_tier_roi>=0?'+':''}${rs.high_tier_roi}%</strong></span>` : ''}
-           </div>`
-        : '';
-      const pr = rs.parlay_review || {};
-      const prTotals = pr.totals || [];
-      const prByDay = pr.by_day || {};
-      const parlayTotalBlock = prTotals.length
-        ? `<div style="margin-top:8px;padding-top:8px;border-top:1px dashed var(--border);">
-             <div style="font-size:12px;font-weight:700;color:#38bdf8;margin-bottom:5px;">🧩 累计配串实战战绩（铁律：必须全中才算红单，错1场整单判黑 -100元 · 硬核3选1单选）</div>
-             <div class="pill-row">
-               ${prTotals.map(t => `<span class="pill" style="border-color:${t.profit!=null?(t.profit>=0?'#22c55e':'#ef4444'):'var(--border)'};">${t.name}：<strong>${t.hits}红${t.misses ?? (t.days-t.hits)}黑(${(t.acc*100).toFixed(0)}%)</strong>${t.profit!=null?` · <strong style="color:${t.profit>=0?'#4ade80':'#f87171'};">${t.profit>=0?'+':''}${t.profit}元</strong>`:''}</span>`).join('')}
-             </div>
-           </div>`
-        : '';
-      document.getElementById('revSummary').innerHTML = `
-        累计复盘 <strong>${rs.total}</strong> 场 | 胜平负单选(3选1)猜中 <strong>${rs.outcome_hits}/${rs.total} (${(rs.outcome_acc*100).toFixed(1)}%)</strong> |
-        前3候选比分(Top3)猜中 <strong>${rs.top3_hits} 场 (${(rs.top3_acc*100).toFixed(1)}%)</strong>（第1首选直中 <strong>${rs.exact_top1_hits}</strong> 场）
-        <div class="pill-row" style="margin-top:8px;">${tiers}</div>
-        ${roiBlock}
-        ${parlayTotalBlock}
+
+      const uclItemsAll = allItems.filter(r => r.league_code === 'UCL');
+      const top5ItemsAll = allItems.filter(r => r.league_code !== 'UCL');
+      if (document.getElementById('rcAll')) document.getElementById('rcAll').textContent = `(${allItems.length})`;
+      if (document.getElementById('rcUcl')) document.getElementById('rcUcl').textContent = `(${uclItemsAll.length})`;
+      if (document.getElementById('rcTop5')) document.getElementById('rcTop5').textContent = `(${top5ItemsAll.length})`;
+
+      const fmtParlayPill = (t) => {
+        const miss = t.misses ?? (t.days - t.hits);
+        const money = t.profit != null
+          ? ` · 投${t.stake ?? t.days*100}返${t.payout ?? (t.days*100+t.profit)} · 净<strong style="color:${t.profit>=0?'#4ade80':'#f87171'};">${t.profit>=0?'+':''}${t.profit}元</strong>`
+          : '';
+        return `<span class="pill" style="border-color:${t.profit!=null?(t.profit>=0?'#22c55e':'#ef4444'):'var(--border)'};">${t.name}：<strong>${t.hits}红${miss}黑(${(t.acc*100).toFixed(0)}%)</strong>${money}</span>`;
+      };
+
+      const renderCompBox = (title, cls, st, prObj, extraHtml = '') => {
+        if (!st) return '';
+        const prList = (prObj && prObj.totals) || [];
+        return `
+          <div class="comp-card ${cls}">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:6px;">
+              <strong style="font-size:14px;color:${cls==='ucl'?'#fde047':'#38bdf8'};">${title}（共 ${st.total} 场）</strong>
+              ${st.flat_profit != null ? `<span class="pill" style="border-color:${st.flat_profit>=0?'#22c55e':'#ef4444'};">单场均注100元 <strong style="color:${st.flat_profit>=0?'#4ade80':'#f87171'};">${st.flat_profit>=0?'+':''}${st.flat_profit}元 (ROI ${st.flat_roi>=0?'+':''}${st.flat_roi}%)</strong></span>` : ''}
+            </div>
+            <div style="font-size:12px;margin-bottom:6px;">
+              单选(3选1)命中 <strong>${st.hits}/${st.total} (${(st.acc*100).toFixed(1)}%)</strong> ·
+              前3比分(Top3) <strong>${st.top3_hits}/${st.total} (${(st.top3_acc*100).toFixed(1)}%)</strong>（首选直中 <strong>${st.exact_top1_hits}</strong> 场）
+            </div>
+            ${extraHtml}
+            ${prList.length ? `<div style="margin-top:6px;padding-top:6px;border-top:1px dashed rgba(255,255,255,.15);"><div style="font-size:11px;color:var(--muted);margin-bottom:4px;">🧩 配串独立战绩（必须全中才算红，错1场返0元亏100）</div><div class="pill-row">${prList.map(fmtParlayPill).join('')}</div></div>` : ''}
+          </div>`;
+      };
+
+      const lgStats = rs.league_stats || {};
+      const top5Pills = ['EPL','LALIGA','SERIEA','BUNDESLIGA','LIGUE1']
+        .filter(c => lgStats[c])
+        .map(c => {
+          const s = lgStats[c];
+          const pf = s.flat_profit != null ? ` ${s.flat_profit>=0?'+':''}${s.flat_profit}元` : '';
+          return `<span class="pill" style="cursor:pointer;" onclick="setRevScope('${c}', document.querySelector('#revScopeBar [data-rscope=${c}]'))">${renderLgBadge(c, s.league_name, true)} <strong>${s.hits}/${s.total}(${(s.acc*100).toFixed(0)}%)</strong><span style="color:${(s.flat_profit||0)>=0?'#4ade80':'#f87171'};">${pf}</span></span>`;
+        }).join('');
+
+      const uclBox = renderCompBox('⭐ 欧冠专属实盘复盘', 'ucl', rs.ucl_summary, rs.parlay_review_ucl);
+      const top5Box = renderCompBox('🌍 五大联赛实盘复盘', 'top5', rs.top5_summary, rs.parlay_review_top5, top5Pills ? `<div class="pill-row">${top5Pills}</div>` : '');
+
+      let summaryHtml = `
+        <div>全站累计复盘 <strong>${rs.total}</strong> 场 | 单选(3选1)命中 <strong>${rs.outcome_hits}/${rs.total} (${(rs.outcome_acc*100).toFixed(1)}%)</strong> |
+        前3比分(Top3) <strong>${rs.top3_hits} 场 (${(rs.top3_acc*100).toFixed(1)}%)</strong>
+        ${rs.flat_profit != null ? ` | 单场均注100元 <strong style="color:${rs.flat_profit>=0?'#4ade80':'#f87171'};">${rs.flat_profit>=0?'+':''}${rs.flat_profit}元 (ROI ${rs.flat_roi>=0?'+':''}${rs.flat_roi}%)</strong>` : ''}</div>
       `;
+      if (curRevScope === 'ALL') {
+        summaryHtml += `<div class="comp-split-grid">${uclBox}${top5Box}</div>`;
+      } else if (curRevScope === 'UCL') {
+        summaryHtml += `<div style="margin-top:8px;">${uclBox || '<div style="color:var(--muted);">暂无欧冠复盘记录</div>'}</div>`;
+      } else if (curRevScope === 'TOP5') {
+        summaryHtml += `<div style="margin-top:8px;">${top5Box || '<div style="color:var(--muted);">暂无五大联赛复盘记录</div>'}</div>`;
+      } else if (lgStats[curRevScope]) {
+        const s = lgStats[curRevScope];
+        summaryHtml += `<div style="margin-top:8px;">${renderCompBox(`${LG_META[curRevScope]?.icon||''} ${s.league_name}专属实盘复盘`, 'top5', s, null)}</div>`;
+      }
+      document.getElementById('revSummary').innerHTML = summaryHtml;
+
       const attrZh = { ACCURATE: '✅ 准确猜中', VARIANCE_LUCK: '🎲 场面占优/前75分钟红牌', MODEL_OR_INTEL_MISS: '❌ 模型/情报需改进' };
-
-      // 按比赛日期（北京时间）倒序分组，当天内严格按赛前把握度从高到低顺序排放
-      const groups = {};
-      items.forEach(r => {
-        const day = (r.kickoff_bjt || r.reviewed_at || '未知日期').slice(0, 10);
-        if (!groups[day]) groups[day] = [];
-        groups[day].push(r);
+      const filteredItems = allItems.filter(r => {
+        if (curRevScope === 'ALL') return true;
+        if (curRevScope === 'UCL') return r.league_code === 'UCL';
+        if (curRevScope === 'TOP5') return r.league_code !== 'UCL';
+        return r.league_code === curRevScope;
       });
-      const days = Object.keys(groups).sort((a, b) => b.localeCompare(a));
 
-      document.getElementById('revCards').innerHTML = days.map(day => {
-        const dayItems = groups[day].sort((a, b) => (b.confidence_score || 0) - (a.confidence_score || 0));
+      if (!filteredItems.length) {
+        document.getElementById('revCards').innerHTML = `<div class="box" style="text-align:center;color:var(--muted);">当前赛事筛选下暂无已完场复盘记录</div>`;
+        return;
+      }
+
+      // 按【比赛日 + 欧冠/五大联赛】独立分组，绝不把欧冠和五大联赛混在同一天卡片里！
+      const prUclByDay = (rs.parlay_review_ucl && rs.parlay_review_ucl.by_day) || {};
+      const prTop5ByDay = (rs.parlay_review_top5 && rs.parlay_review_top5.by_day) || {};
+      const blockMap = {};
+      filteredItems.forEach(r => {
+        const day = (r.kickoff_bjt || r.reviewed_at || '未知日期').slice(0, 10);
+        const isUcl = r.league_code === 'UCL';
+        const key = `${day}__${isUcl ? '0_UCL' : '1_TOP5'}`;
+        if (!blockMap[key]) blockMap[key] = { day, isUcl, items: [] };
+        blockMap[key].items.push(r);
+      });
+      const blocks = Object.values(blockMap).sort((a, b) => {
+        if (b.day !== a.day) return b.day.localeCompare(a.day);
+        return (a.isUcl ? 0 : 1) - (b.isUcl ? 0 : 1);
+      });
+
+      document.getElementById('revCards').innerHTML = blocks.map(blk => {
+        const { day, isUcl } = blk;
+        const dayItems = blk.items.sort((a, b) => (b.confidence_score || 0) - (a.confidence_score || 0));
         const dHits = dayItems.filter(x => x.outcome_hit).length;
         const dAcc = (dHits / dayItems.length * 100).toFixed(1);
-        const dHigh = dayItems.filter(x => (x.confidence_score || 0) >= 68);
-        const dHighHits = dHigh.filter(x => x.outcome_hit).length;
         const dProfitArr = dayItems.filter(x => x.flat_profit != null);
         const dProfit = dProfitArr.length ? dProfitArr.reduce((s, x) => s + x.flat_profit, 0) : null;
-        const dayParlays = prByDay[day] || [];
+        const showParlays = (curRevScope === 'ALL' || curRevScope === 'UCL' || curRevScope === 'TOP5');
+        const dayParlays = showParlays ? ((isUcl ? prUclByDay[day] : prTop5ByDay[day]) || []) : [];
+
         const dayParlayHtml = dayParlays.length ? `
-          <div class="parlay-wrap" style="margin-bottom:10px;border-color:rgba(168,85,247,.38);">
-            <div style="font-size:13px;font-weight:800;color:#d8b4fe;margin-bottom:8px;">🧩 ${day} 推荐配串实战核对（必须全中才算红，错1场整单黑 -100元）</div>
+          <div class="parlay-wrap" style="margin-bottom:10px;border-color:${isUcl?'rgba(250,204,21,.50)':'rgba(168,85,247,.38)'};">
+            <div style="font-size:13px;font-weight:800;color:${isUcl?'#fde047':'#d8b4fe'};margin-bottom:8px;">🧩 ${day} ${isUcl?'⭐ 欧冠专属':'🌍 五大联赛'}配串核对（必须全中才算红，错1场返0元亏100）</div>
             <div class="parlay-grid">
               ${dayParlays.map(pl => `
                 <div class="parlay-card" style="border-color:${pl.hit?'rgba(34,197,94,.55)':'rgba(239,68,68,.40)'};">
                   <div class="parlay-title">
                     <span>${pl.icon} ${pl.name}${pl.locked ? ' <span class="lg-tag">🔒原单锁死</span>' : ''}</span>
                     <span>
-                      <strong style="color:${pl.hit?'#4ade80':'#f87171'};">${pl.hit?'✅ 全中红单':`❌ 错${pl.miss_legs ?? 1}场·整单黑`}</strong>
+                      <strong style="color:${pl.hit?'#4ade80':'#f87171'};">${pl.hit?'✅ 全中红单':`❌ 错${pl.miss_legs ?? 1}场·返0元`}</strong>
                       ${pl.combined_odds ? `<span class="pill" style="margin-left:4px;">${pl.combined_odds}倍</span>` : ''}
                       ${pl.profit != null ? `<strong style="margin-left:5px;color:${pl.profit>=0?'#4ade80':'#f87171'};">${pl.profit>=0?'+':''}${pl.profit}元</strong>` : ''}
                     </span>
                   </div>
                   ${pl.legs.map(lg => `
                     <div class="parlay-leg" style="cursor:default;">
-                      <div><span class="lg-tag">${lg.league}</span> <strong>${lg.match}</strong> <span style="color:var(--muted);font-size:11px;">(${lg.conf}分)</span></div>
+                      <div>${renderLgBadge(lg.league_code, lg.league, true)} <strong>${lg.match}</strong> <span style="color:var(--muted);font-size:11px;">(${lg.conf}分)</span></div>
                       <div style="white-space:nowrap;"><span>${lg.pick}</span> → <strong style="color:${lg.hit?'#4ade80':'#f87171'};">${lg.score} ${lg.hit?'对':'错'}</strong></div>
                     </div>
                   `).join('')}
@@ -1352,28 +1480,28 @@ MOBILE_HTML = r"""<!DOCTYPE html>
 
         return `
           <div class="day-group">
-            <div class="day-head">
-              <span>📅 ${day} 赛后复盘（按当天赛前把握度从高到低）</span>
-              <span style="font-size:12px;font-weight:600;color:var(--accent);">
+            <div class="day-head ${isUcl ? 'ucl-head' : ''}">
+              <span>${isUcl ? `⭐ 欧冠专属复盘 · ${day}` : `🌍 五大联赛复盘 · ${day}`} <span style="font-size:11px;font-weight:500;opacity:.85;">（按赛前把握度从高到低）</span></span>
+              <span style="font-size:12px;font-weight:700;color:${isUcl?'#fde047':'var(--accent)'};">
                 当日命中 <strong>${dHits}/${dayItems.length} (${dAcc}%)</strong>
-                ${dHigh.length ? ` · 高把握 ${dHighHits}/${dHigh.length}` : ''}
                 ${dProfit != null ? ` · 单场均注100元 <strong style="color:${dProfit>=0?'#4ade80':'#f87171'};">${dProfit>=0?'+':''}${dProfit.toFixed(1)}元</strong>` : ''}
               </span>
             </div>
             ${dayParlayHtml}
             ${dayItems.map((r, idx) => `
-              <div class="box">
+              <div class="box card-lg-${r.league_code}">
                 <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;gap:6px;flex-wrap:wrap;">
-                  <div>
-                    <span class="lg-tag">No.${idx+1} · 把握 ${(r.confidence_score||0).toFixed(0)}分</span>
-                    <strong style="margin-left:6px;">[${r.league_name}] ${r.home_team_cn} ${r.actual_home_score}-${r.actual_away_score} ${r.away_team_cn}</strong>
+                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                    ${renderLgBadge(r.league_code, r.league_name)}
+                    <span class="lg-tag">No.${idx+1} · ${(r.confidence_score||0).toFixed(0)}分</span>
+                    <strong style="font-size:15px;">${r.home_team_cn} <span style="color:${r.outcome_hit?'#4ade80':'#f87171'};">${r.actual_home_score}-${r.actual_away_score}</span> ${r.away_team_cn}</strong>
                   </div>
                   <span style="font-size:12px;font-weight:700;color:${r.outcome_hit?'#4ade80':'#fbbf24'};">${attrZh[r.attribution_type]||r.attribution_type}</span>
                 </div>
                 <div style="font-size:12px;color:var(--muted);margin-bottom:4px;">
-                  ${r.kickoff_bjt || ''} · 主推 ${OUT_ZH[r.recommended_outcome]}${r.used_odds ? ` @${r.used_odds}` : ''}
+                  北京时间 ${r.kickoff_bjt || ''} · 主推单选 <strong style="color:#fff;">${OUT_ZH[r.recommended_outcome]}${r.used_odds ? ` @${r.used_odds}` : ''}</strong>
                   ${r.flat_profit != null ? ` · 均注100元 <strong style="color:${r.flat_profit>=0?'#4ade80':'#f87171'};">${r.flat_profit>=0?'+':''}${r.flat_profit}元</strong>` : ''}
-                  · Top3: ${(r.top3_scores||[]).map(x=>x.score).join('/')} ${r.top3_score_hit?'🎯中Top3':''}
+                  · 前3比分: ${(r.top3_scores||[]).map(x=>x.score).join('/')} ${r.top3_score_hit?'🎯中Top3':''}
                 </div>
                 <div style="font-size:12px;">${r.root_cause_analysis}</div>
                 <div style="font-size:11px;color:var(--accent);margin-top:4px;">建议：${r.tuning_suggestion||'-'}</div>

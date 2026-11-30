@@ -299,17 +299,18 @@ def _evaluate_daily_parlays(
             "miss_legs": total_cnt - hit_cnt,
             "combined_odds": comb_odd,
             "profit": profit,
-            "legs": [
-                {
-                    "match": f"{x['home_team_cn']} vs {x['away_team_cn']}",
-                    "league": x.get("league_name") or "",
-                    "pick": f"{out_zh.get(x['recommended_outcome'], x['recommended_outcome'])} @{float(x['used_odds']):.2f}",
-                    "score": f"{x['actual_home_score']}-{x['actual_away_score']}",
-                    "hit": bool(x["outcome_hit"]),
-                    "conf": round(float(x.get("confidence_score") or 0), 0),
-                }
-                for x in legs
-            ],
+                "legs": [
+                    {
+                        "match": f"{x['home_team_cn']} vs {x['away_team_cn']}",
+                        "league": x.get("league_name") or "",
+                        "league_code": x.get("league_code") or "",
+                        "pick": f"{out_zh.get(x['recommended_outcome'], x['recommended_outcome'])} @{float(x['used_odds']):.2f}",
+                        "score": f"{x['actual_home_score']}-{x['actual_away_score']}",
+                        "hit": bool(x["outcome_hit"]),
+                        "conf": round(float(x.get("confidence_score") or 0), 0),
+                    }
+                    for x in legs
+                ],
         }
 
     for day in sorted(by_day_raw.keys(), reverse=True):
@@ -338,6 +339,7 @@ def _evaluate_daily_parlays(
                             {
                                 "match": lg.get("match") or f"{rv['home_team_cn']} vs {rv['away_team_cn']}",
                                 "league": lg.get("league") or rv.get("league_name") or "",
+                                "league_code": lg.get("league_code") or rv.get("league_code") or "",
                                 "pick": f"{out_zh.get(pick_code, pick_code)} @{pick_odd:.2f}",
                                 "score": f"{rv['actual_home_score']}-{rv['actual_away_score']}",
                                 "hit": leg_hit,
@@ -375,6 +377,7 @@ def _evaluate_daily_parlays(
                             {
                                 "match": lg.get("match") or f"{rv['home_team_cn']} vs {rv['away_team_cn']}",
                                 "league": lg.get("league") or rv.get("league_name") or "",
+                                "league_code": lg.get("league_code") or rv.get("league_code") or "",
                                 "pick": "/".join(scores_pick),
                                 "score": act_sc,
                                 "hit": leg_hit,
@@ -475,6 +478,7 @@ def _evaluate_daily_parlays(
                         {
                             "match": f"{t[0]['home_team_cn']} vs {t[0]['away_team_cn']}",
                             "league": t[0].get("league_name") or "",
+                            "league_code": t[0].get("league_code") or "",
                             "pick": "/".join(s.get("score", "") for s in t[1]),
                             "score": f"{t[0]['actual_home_score']}-{t[0]['actual_away_score']}",
                             "hit": bool(t[0]["top3_score_hit"]),
@@ -493,6 +497,8 @@ def _evaluate_daily_parlays(
         if name in type_agg:
             a = type_agg[name]
             days_n = a["days"]
+            total_stake = round(days_n * stake, 1)
+            total_payout = round(total_stake + a["profit"], 1) if a["has_profit"] else None
             totals_list.append(
                 {
                     "name": name,
@@ -500,8 +506,10 @@ def _evaluate_daily_parlays(
                     "hits": a["hits"],
                     "misses": a["misses"],
                     "acc": round(a["hits"] / days_n, 4) if days_n else 0.0,
+                    "stake": total_stake if a["has_profit"] else None,
+                    "payout": total_payout,
                     "profit": a["profit"] if a["has_profit"] else None,
-                    "roi": round(a["profit"] / (days_n * stake) * 100.0, 1) if (a["has_profit"] and days_n) else None,
+                    "roi": round(a["profit"] / total_stake * 100.0, 1) if (a["has_profit"] and total_stake > 0) else None,
                 }
             )
 
@@ -610,11 +618,53 @@ def summarize_review_performance(reviews: List[Dict[str, Any]]) -> Dict[str, Any
             r["used_odds"] = None
             r["flat_profit"] = None
 
+    def _calc_group_stats(grp: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        if not grp:
+            return None
+        gn = len(grp)
+        gh = sum(int(x["outcome_hit"]) for x in grp)
+        gt3 = sum(int(x["top3_score_hit"]) for x in grp)
+        gt1 = sum(int(x["exact_top1_hit"]) for x in grp)
+        pfts = [float(x["flat_profit"]) for x in grp if x.get("flat_profit") is not None]
+        g_profit = round(sum(pfts), 1) if pfts else None
+        g_roi = round(sum(pfts) / (len(pfts) * stake_unit) * 100.0, 1) if pfts else None
+        return {
+            "total": gn,
+            "hits": gh,
+            "acc": round(gh / gn, 4),
+            "top3_hits": gt3,
+            "top3_acc": round(gt3 / gn, 4),
+            "exact_top1_hits": gt1,
+            "flat_profit": g_profit,
+            "flat_roi": g_roi,
+        }
+
+    ucl_revs = [r for r in reviews if r.get("league_code") == "UCL"]
+    top5_revs = [r for r in reviews if r.get("league_code") != "UCL"]
+    ucl_summary = _calc_group_stats(ucl_revs)
+    top5_summary = _calc_group_stats(top5_revs)
+
+    league_stats: Dict[str, Dict[str, Any]] = {}
+    for code, cname in (
+        ("UCL", "欧冠"),
+        ("EPL", "英超"),
+        ("LALIGA", "西甲"),
+        ("SERIEA", "意甲"),
+        ("BUNDESLIGA", "德甲"),
+        ("LIGUE1", "法甲"),
+    ):
+        sub = [r for r in reviews if r.get("league_code") == code]
+        st = _calc_group_stats(sub)
+        if st:
+            league_stats[code] = {"league_code": code, "league_name": cname, **st}
+
     flat_profit = round(flat_return - flat_stake, 1) if flat_stake > 0 else None
     flat_roi = round((flat_return - flat_stake) / flat_stake * 100.0, 1) if flat_stake > 0 else None
     high_profit = round(high_return - high_stake, 1) if high_stake > 0 else None
     high_roi = round((high_return - high_stake) / high_stake * 100.0, 1) if high_stake > 0 else None
     parlay_review = _evaluate_daily_parlays(reviews, odds_map)
+    parlay_review_ucl = _evaluate_daily_parlays(ucl_revs, odds_map) if ucl_revs else {"totals": [], "by_day": {}}
+    parlay_review_top5 = _evaluate_daily_parlays(top5_revs, odds_map) if top5_revs else {"totals": [], "by_day": {}}
 
     return {
         "total": n,
@@ -638,5 +688,10 @@ def summarize_review_performance(reviews: List[Dict[str, Any]]) -> Dict[str, Any
         "flat_roi": flat_roi,
         "high_tier_profit": high_profit,
         "high_tier_roi": high_roi,
+        "ucl_summary": ucl_summary,
+        "top5_summary": top5_summary,
+        "league_stats": league_stats,
         "parlay_review": parlay_review,
+        "parlay_review_ucl": parlay_review_ucl,
+        "parlay_review_top5": parlay_review_top5,
     }
