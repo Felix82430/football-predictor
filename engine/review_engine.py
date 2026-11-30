@@ -227,21 +227,27 @@ def _extract_stat_float(stats: Dict[str, str], key: str) -> Optional[float]:
         return None
 
 
+AUDIT_START_DATE = "2026-12-01"
+
+
 def _evaluate_daily_parlays(
     reviews: List[Dict[str, Any]],
     odds_map: Dict[str, Dict[str, Any]],
 ) -> Dict[str, Any]:
     """
-    v2.3 硬核单选配串实战复盘引擎（彻底剔除“防冷不输/三选二”和稀泥！只认硬碰硬 胜/平/负 单选）：
-    铁律：必须串内【全部场次全中】才算 1 次红单，错任意 1 场整单直接判黑（-100 元）！
-    优先核对数据库 parlay_snapshots 里赛前锁死的原单；历史未锁单日期按赛前原预测严格还原。
+    v2.5 宁缺毋滥硬核单选配串实战复盘引擎（彻底拒绝矮子里拔将军硬凑稳健串！）：
+    铁律：
+    1. 必须串内【全部场次全中】才算红单，错任意 1 场整单判黑（返0元，亏-100元）！
+    2. 稳健 2串1 / 稳健 3串1 只认真稳胆（绿灯 + ≥70分 + 赔率 1.18~1.65），不够场次当日休战不强凑！
+    3. 4串1 与 波胆2串1 明确归为「高倍娱乐彩蛋」，绝不冒充稳健主推！
     """
     out_zh = {"H": "主胜", "D": "平局", "A": "客胜"}
     icon_map = {
         "稳健 2串1": "🛡️",
         "稳带搏 2串1": "💎",
         "稳健 3串1": "🔥",
-        "稳健 4串1": "⚡",
+        "高倍 4串1(娱乐)": "🎰",
+        "稳健 4串1": "🎰",
         "波胆2串1(3×3包围)": "🎯",
     }
     by_day_raw: Dict[str, List[Dict[str, Any]]] = {}
@@ -426,27 +432,34 @@ def _evaluate_daily_parlays(
             reverse=True,
         )
         greens = [x for x in clean if x.get("traffic_light") == "GREEN"]
+        # v2.5 宁缺毋滥真稳胆池：绿灯 + 把握>=70分 + 赔率 1.18~1.65（绝不拿 1.80~2.15 焦灼球硬凑稳健串！）
+        strict_bankers = [
+            x for x in greens
+            if float(x.get("confidence_score") or 0) >= 70.0 and 1.18 <= float(x["used_odds"]) <= 1.65
+        ]
 
-        if len(clean) >= 2:
-            legs = (greens if len(greens) >= 2 else clean)[:2]
-            parlays.append(_make_straight_parlay("稳健 2串1", "🛡️", legs))
+        # 1. 稳健 2串1（宁缺毋滥：至少2场真稳胆才出）
+        if len(strict_bankers) >= 2:
+            parlays.append(_make_straight_parlay("稳健 2串1", "🛡️", strict_bankers[:2]))
 
-        vpool = greens if len(greens) >= 2 else clean
-        if len(vpool) >= 2:
-            b1 = next((x for x in vpool if 1.18 <= float(x["used_odds"]) <= 1.55), None) or next(
-                (x for x in vpool if 1.18 <= float(x["used_odds"]) < 1.75), vpool[0]
+        # 2. 稳带搏 2串1（至少1场真稳胆 + 1场绿灯高赔>=1.75）
+        if len(strict_bankers) >= 1:
+            b1 = strict_bankers[0]
+            v1 = next(
+                (x for x in greens if x["match_id"] != b1["match_id"] and float(x["used_odds"]) >= 1.75 and float(x.get("confidence_score") or 0) >= 58.0),
+                None,
             )
-            v1 = next((x for x in vpool if x["match_id"] != b1["match_id"] and float(x["used_odds"]) >= 1.75), None)
-            if b1 and v1:
+            if v1:
                 parlays.append(_make_straight_parlay("稳带搏 2串1", "💎", [b1, v1]))
 
-        if len(clean) >= 3:
-            legs = (greens if len(greens) >= 3 else clean)[:3]
-            parlays.append(_make_straight_parlay("稳健 3串1", "🔥", legs))
+        # 3. 稳健 3串1（宁缺毋滥：至少3场真稳胆才出）
+        if len(strict_bankers) >= 3:
+            parlays.append(_make_straight_parlay("稳健 3串1", "🔥", strict_bankers[:3]))
 
+        # 4. 高倍 4串1(娱乐)（仅作彩蛋展示，不冒充稳健）
         if len(clean) >= 4:
             legs = (greens if len(greens) >= 4 else clean)[:4]
-            parlays.append(_make_straight_parlay("稳健 4串1", "⚡", legs))
+            parlays.append(_make_straight_parlay("高倍 4串1(娱乐)", "🎰", legs))
 
         sc_pool = []
         for x in cands:
@@ -493,7 +506,7 @@ def _evaluate_daily_parlays(
             by_day_out[day] = parlays
 
     totals_list = []
-    for name in ("稳健 2串1", "稳带搏 2串1", "稳健 3串1", "稳健 4串1", "波胆2串1(3×3包围)"):
+    for name in ("稳健 2串1", "稳带搏 2串1", "稳健 3串1", "高倍 4串1(娱乐)", "波胆2串1(3×3包围)"):
         if name in type_agg:
             a = type_agg[name]
             days_n = a["days"]
@@ -641,8 +654,12 @@ def summarize_review_performance(reviews: List[Dict[str, Any]]) -> Dict[str, Any
 
     ucl_revs = [r for r in reviews if r.get("league_code") == "UCL"]
     top5_revs = [r for r in reviews if r.get("league_code") != "UCL"]
+    audit_revs = [r for r in reviews if str(r.get("kickoff_bjt") or "")[:10] >= AUDIT_START_DATE]
+    beta_revs = [r for r in reviews if str(r.get("kickoff_bjt") or "")[:10] < AUDIT_START_DATE]
     ucl_summary = _calc_group_stats(ucl_revs)
     top5_summary = _calc_group_stats(top5_revs)
+    audit_summary = _calc_group_stats(audit_revs)
+    beta_summary = _calc_group_stats(beta_revs)
 
     league_stats: Dict[str, Dict[str, Any]] = {}
     for code, cname in (
@@ -690,6 +707,9 @@ def summarize_review_performance(reviews: List[Dict[str, Any]]) -> Dict[str, Any
         "high_tier_roi": high_roi,
         "ucl_summary": ucl_summary,
         "top5_summary": top5_summary,
+        "audit_start_date": AUDIT_START_DATE,
+        "audit_summary": audit_summary,
+        "beta_summary": beta_summary,
         "league_stats": league_stats,
         "parlay_review": parlay_review,
         "parlay_review_ucl": parlay_review_ucl,

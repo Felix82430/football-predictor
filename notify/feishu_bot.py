@@ -125,12 +125,14 @@ def build_daily_brief_card(items: List[Dict[str, Any]], title_suffix: str = "每
             rq_m1 = lot.get("handicap_minus1") or {}
             rq_p1 = lot.get("handicap_plus1") or {}
             tg_best = lot.get("best_total_goals_range") or {}
+            rec_hc = lot.get("recommended_handicap")
             if p["final_prob_home"] >= p["final_prob_away"]:
                 rq_txt = f"让球(-1)：主赢2球+ {rq_m1.get('win',0)*100:.0f}% / 刚好赢1球 {rq_m1.get('draw',0)*100:.0f}%"
             else:
                 rq_txt = f"受让(+1)：客赢2球+ {rq_p1.get('lose',0)*100:.0f}% / 刚好赢1球 {rq_p1.get('draw',0)*100:.0f}%"
             tg_txt = f"总进球最可能 {tg_best.get('range','')}({tg_best.get('prob',0)*100:.0f}%)" if tg_best else ""
-            extra_lines.append(f"• 常见玩法：{rq_txt} | {tg_txt}")
+            hc_txt = f" | 🎯体彩让球单选：**{rec_hc['label']}({rec_hc['prob']*100:.0f}%)**" if rec_hc else ""
+            extra_lines.append(f"• 常见玩法：{rq_txt} | {tg_txt}{hc_txt}")
 
         best_val = ev_info.get("best_value")
         if best_val:

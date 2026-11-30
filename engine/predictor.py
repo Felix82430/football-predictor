@@ -322,13 +322,14 @@ def compute_traffic_light(
     odds_dh: float = 0.0,
     odds_da: float = 0.0,
     has_lineup_rotation: bool = False,
+    recommended_outcome: Optional[str] = None,
 ) -> tuple[str, str]:
     """
-    第三层：市场赔率红绿灯防偏体检（v1.9 完整规则）：
+    第三层：市场赔率红绿灯防偏体检（v2.5 兼容高赔平局单挑规则）：
     1. 资金逆向砸盘（我方主推胜率从初盘暴跌>=5%）：立刻亮 🔴红灯
-    2. 方向相反（我方主推 ≠ 全球赔率主推）：绝不给绿灯！差值>12%亮 🔴红灯，否则降为 🟡黄灯提醒防平/观望
-    3. 临场换了 >=3 名主力轮换：绿灯自动降档为 🟡黄灯，提醒小心强队留力或残阵翻车
-    4. 同向且市场更坚定（强队过热）：不再误杀成红灯
+    2. 明确单推平局(D)且市场同样呈现低球胶着格局(|主-客|<=16%且平局>=25%)：不再误判成看法打架
+    3. 方向相反（主胜 vs 客胜互顶）：绝不给绿灯！差值>12%亮 🔴红灯，否则降为 🟡黄灯
+    4. 临场换了 >=3 名主力轮换：绿灯自动降档为 🟡黄灯
     """
     if any(x is None for x in market_probs):
         return "YELLOW", "暂时还没抓到全球主流赔率做对比，建议临开球前再看一眼最新变化。"
@@ -338,7 +339,8 @@ def compute_traffic_light(
     max_diff = max(diffs)
     diff_pct = round(max_diff * 100, 1)
 
-    rec_idx = max(range(3), key=lambda i: final_probs[i])
+    idx_map = {"H": 0, "D": 1, "A": 2}
+    rec_idx = idx_map.get(recommended_outcome, max(range(3), key=lambda i: final_probs[i]))
     mkt_idx = max(range(3), key=lambda i: m_probs[i])
     same_direction = rec_idx == mkt_idx
     market_more_bullish = same_direction and (m_probs[rec_idx] >= final_probs[rec_idx])
@@ -351,6 +353,17 @@ def compute_traffic_light(
 
     if abnormal_odds_shift and not market_more_bullish and max_diff > MARKET_TRAFFIC_LIGHT["green_max_diff"]:
         return "RED", f"临场赔率突然大变，且和模型看法相差 {diff_pct}%！可能有突发伤病或大资金异动，一定要等赛前1小时看首发，别盲目重注。"
+
+    # 1.5 v2.5 高赔平局单挑专用体检：市场同样焦灼(|主-客|<=16%且平局>=25%)视为合理胶着局，不误判为看法打架
+    if rec_idx == 1:
+        mkt_tight = abs(m_probs[0] - m_probs[2]) <= 0.16 and m_probs[1] >= 0.25
+        if mkt_tight:
+            if has_lineup_rotation:
+                return "YELLOW", f"⚠️ 胶着局有临场轮换，平局单挑风险上升，建议观望或极轻注。"
+            if max_diff <= MARKET_TRAFFIC_LIGHT["green_max_diff"]:
+                return "GREEN", f"模型与全球赔率均指向势均力敌的低球胶着局（偏差仅 {diff_pct}%），具备高赔平局单挑价值。"
+            return "YELLOW", f"模型看好低球胶着出平局，与市场略差 {diff_pct}%，适合单挑轻注博高赔。"
+        return "YELLOW", f"模型倾向出平局，但市场更偏向单边（相差 {diff_pct}%），仅作高赔搏冷轻注参考。"
 
     # 2. v1.9 反向对顶警示：模型和全球主流赔率主推方向正好相反时，绝不给绿灯硬顶市场！
     if not same_direction:
@@ -517,11 +530,14 @@ def compute_confidence_score(pred: Dict[str, Any]) -> Dict[str, Any]:
 
     total = round(max(5.0, min(99.0, raw_total)), 1)
 
-    # 检测是否为「⚡ 搏冷/高赔单挑候选」（本周末逆庄家4/4全红 + 中高赔>=2.20 ROI +67.9%）
+    # 检测是否为「⚡ 搏冷/高赔单挑候选」（含 v2.5 明确单推平局 D、逆庄家、或中高赔正EV）
     is_reverse_crash = "逆向砸盘" in t_note
+    is_draw_pick = (rec_code == "D")
     is_upset_value = False
-    if has_mkt and not is_reverse_crash and mkt_rec_p is not None:
-        # 情况A：模型与庄家逆向且模型真有倾向(>=36%)；情况B：中高赔(隐含<=45%，约赔>=2.15)且模型高于市场>=4%
+    if is_draw_pick and not is_reverse_crash:
+        is_upset_value = True
+        total = min(total, 64.0)  # 高赔平局单挑绝不混进稳胆串
+    elif has_mkt and not is_reverse_crash and mkt_rec_p is not None:
         if (not same_dir and rec_p >= 0.36) or (mkt_rec_p <= 0.45 and rec_p >= mkt_rec_p + 0.04):
             is_upset_value = True
 
@@ -565,6 +581,8 @@ def compute_confidence_score(pred: Dict[str, Any]) -> Dict[str, Any]:
 
     if is_reverse_crash:
         play_advice = "🚫 临场逆向砸盘：资金反向异动极易爆冷，直接观望跳过"
+    elif is_draw_pick:
+        play_advice = "⚖️ 高赔平局单挑：两队胶着且预计总球偏低，明确单推【平局】（赔率通常3.1~3.6倍，只宜单挑轻注，禁进稳胆串）"
     elif is_upset_value:
         play_advice = f"⚡ 搏冷单挑候选：明确看【{side_word}】且回报高（只适合轻注单挑，严禁进稳胆串！）"
     elif "临场轮换降档" in t_note:
@@ -780,6 +798,7 @@ def predict_match(
         odds_dh=odds_analysis.get("dh", 0.0),
         odds_da=odds_analysis.get("da", 0.0),
         has_lineup_rotation=has_lineup_rotation,
+        recommended_outcome=final_matrix["recommended_outcome"],
     )
     if cross_league_anchored:
         traffic_note = f"（已结合跨联赛赔率校准）{traffic_note}"

@@ -104,18 +104,26 @@ def _lock_upcoming_parlays(matches_out: list[Dict[str, Any]]) -> None:
                 )
             save_parlay_snapshot(day, name, "straight", out_legs, round(comb, 2))
 
-        if len(clean) >= 2:
-            _save_straight("稳健 2串1", (greens if len(greens) >= 2 else clean)[:2])
-        vpool = greens if len(greens) >= 2 else clean
-        if len(vpool) >= 2:
-            b1 = next((x for x in vpool if x["is_banker"]), None) or next((x for x in vpool if x["rec_odd"] < 1.60), vpool[0])
-            v1 = next((x for x in vpool if x["m"]["match_id"] != b1["m"]["match_id"] and x["rec_odd"] >= 1.75), None)
-            if b1 and v1:
+        # v2.5 宁缺毋滥真稳胆池（绿灯 + ≥70分 + 赔率1.18~1.65 + 非中低赔主胜陷阱），不够场次当日宁可休战绝不硬凑！
+        strict_bankers = [
+            x for x in greens
+            if x["sc"] >= 70.0 and 1.18 <= x["rec_odd"] <= 1.65 and not x["is_trap"]
+        ]
+
+        if len(strict_bankers) >= 2:
+            _save_straight("稳健 2串1", strict_bankers[:2])
+        if len(strict_bankers) >= 1:
+            b1 = strict_bankers[0]
+            v1 = next(
+                (x for x in greens if x["m"]["match_id"] != b1["m"]["match_id"] and x["rec_odd"] >= 1.75 and x["sc"] >= 58.0 and not x["is_trap"]),
+                None,
+            )
+            if v1:
                 _save_straight("稳带搏 2串1", [b1, v1])
-        if len(clean) >= 3:
-            _save_straight("稳健 3串1", (greens if len(greens) >= 3 else clean)[:3])
+        if len(strict_bankers) >= 3:
+            _save_straight("稳健 3串1", strict_bankers[:3])
         if len(clean) >= 4:
-            _save_straight("稳健 4串1", (greens if len(greens) >= 4 else clean)[:4])
+            _save_straight("高倍 4串1(娱乐)", (greens if len(greens) >= 4 else clean)[:4])
 
         sc_pool = []
         for x in cands:
@@ -921,9 +929,13 @@ MOBILE_HTML = r"""<!DOCTYPE html>
         return `<div class="parlay-warn">⚠️ 实话提醒：${scopeLabel}没有特别有把握的 ${nName}（${reasons.join('、')}），以上为次优备选，不建议重注，优先缩成 2串1 或直接观望跳过！</div>`;
       };
 
-      // 1. 稳健 2串1
-      if (cleanStraight.length >= 2) {
-        const legs = (greenOnly.length >= 2 ? greenOnly : cleanStraight).slice(0, 2);
+      // v2.5 宁缺毋滥真稳胆池：仅绿灯 + ≥70分 + 赔率1.18~1.65 + 非中低赔主胜陷阱（不够场次绝不硬凑！）
+      const strictBankers = greenOnly.filter(x => x.sc >= 70 && x.f.recOdds >= 1.18 && x.f.recOdds <= 1.65 && !x.f.isMidHomeTrap);
+      const funCards = [];
+
+      // 1. 稳健 2串1（宁缺毋滥）
+      if (strictBankers.length >= 2) {
+        const legs = strictBankers.slice(0, 2);
         const odd = legs.reduce((a, x) => a * Number(x.f.recOdds), 1);
         const prob = legs.reduce((a, x) => a * x.recProb, 1);
         cards.push(`
@@ -936,13 +948,12 @@ MOBILE_HTML = r"""<!DOCTYPE html>
             ${evalStraightNote(legs, '2串1', 70)}
           </div>`);
       } else {
-        cards.push(`<div class="parlay-card"><div class="parlay-title"><span style="color:#93c5fd;">🛡️ 稳健 2 串 1</span></div><div class="parlay-warn">⚠️ ${scopeLabel}合格场次不足 2 场，暂无特别有把握的 2 串 1，建议观望或改看「本轮全部未开赛」。</div></div>`);
+        cards.push(`<div class="parlay-card"><div class="parlay-title"><span style="color:#93c5fd;">🛡️ 稳健 2 串 1（宁缺毋滥）</span></div><div class="parlay-warn">🛑 ${scopeLabel}真稳胆仅 ${strictBankers.length} 场（不足 2 场）：<strong>今日不出稳健 2 串 1，绝不拿焦灼球硬凑！</strong>建议只看单场或休息观望。</div></div>`);
       }
 
-      // 2. 稳带搏 2串1（1真稳胆≤1.55 + 1高赔价值单）
-      const vPool = greenOnly.length >= 2 ? greenOnly : cleanStraight;
-      const banker1 = vPool.find(x => x.f.isBanker && x.f.recOdds >= 1.18 && x.f.recOdds <= 1.55) || vPool.find(x => x.f.recOdds >= 1.18 && x.f.recOdds < 1.60) || vPool[0];
-      const value1 = vPool.find(x => banker1 && x.m.match_id !== banker1.m.match_id && x.f.recOdds >= 1.75);
+      // 2. 稳带搏 2串1（1真稳胆 + 1绿灯高赔>=1.75）
+      const banker1 = strictBankers[0];
+      const value1 = greenOnly.find(x => banker1 && x.m.match_id !== banker1.m.match_id && x.f.recOdds >= 1.75 && x.sc >= 58 && !x.f.isMidHomeTrap);
       if (banker1 && value1) {
         const legs = [banker1, value1];
         const odd = legs.reduce((a, x) => a * Number(x.f.recOdds), 1);
@@ -950,51 +961,49 @@ MOBILE_HTML = r"""<!DOCTYPE html>
         cards.push(`
           <div class="parlay-card">
             <div class="parlay-title">
-              <span style="color:#4ade80;">💎 稳带搏 2 串 1（1真稳胆 + 1高赔单选）</span>
+              <span style="color:#4ade80;">💎 稳带搏 2 串 1（1真稳胆 + 1绿灯高赔）</span>
               <span class="pill">约 <strong>${odd.toFixed(2)}倍</strong> · 联合胜率 ${(prob*100).toFixed(0)}%</span>
             </div>
             ${legs.map(x => fmtLeg(x, false)).join('')}
-            ${evalStraightNote(legs, '稳带搏2串1', 60)}
+            <div class="parlay-ok">✅ 1场真稳胆打底 + 1场绿灯高赔拉倍率，理性轻仓博高回报。</div>
           </div>`);
+      } else {
+        cards.push(`<div class="parlay-card"><div class="parlay-title"><span style="color:#4ade80;">💎 稳带搏 2 串 1</span></div><div class="parlay-warn">🛑 ${scopeLabel}缺少合格「真稳胆 + 绿灯高赔」搭档，宁缺毋滥暂不强推。</div></div>`);
       }
 
-      // 3. 稳健 3串1
-      if (cleanStraight.length >= 3) {
-        const legs = (greenOnly.length >= 3 ? greenOnly : cleanStraight).slice(0, 3);
+      // 3. 稳健 3串1（宁缺毋滥：至少3场真稳胆才出）
+      if (strictBankers.length >= 3) {
+        const legs = strictBankers.slice(0, 3);
         const odd = legs.reduce((a, x) => a * Number(x.f.recOdds), 1);
         const prob = legs.reduce((a, x) => a * x.recProb, 1);
         cards.push(`
-          <div class="parlay-card">
+          <div class="parlay-card" style="grid-column:1/-1;">
             <div class="parlay-title">
-              <span style="color:#38bdf8;">🔥 稳健 3 串 1（3场精选单选直串）</span>
+              <span style="color:#38bdf8;">🔥 稳健 3 串 1（3场真稳胆直串）</span>
               <span class="pill">约 <strong>${odd.toFixed(2)}倍</strong> · 联合胜率 ${(prob*100).toFixed(0)}%</span>
             </div>
             ${legs.map(x => fmtLeg(x, false)).join('')}
             ${evalStraightNote(legs, '3串1', 70)}
           </div>`);
-      } else {
-        cards.push(`<div class="parlay-card"><div class="parlay-title"><span style="color:#38bdf8;">🔥 稳健 3 串 1</span></div><div class="parlay-warn">⚠️ ${scopeLabel}没有凑够 3 场稳健绿灯赛程，宁缺毋滥，建议只玩 2 串 1 或观望跳过。</div></div>`);
       }
 
-      // 4. 稳健 4串1（严格带把握度体检与防坑说明）
+      // 4. 高倍 4串1（降格为折叠娱乐彩蛋，不再挂“稳健”误导人）
       if (cleanStraight.length >= 4) {
         const legs = (greenOnly.length >= 4 ? greenOnly : cleanStraight).slice(0, 4);
         const odd = legs.reduce((a, x) => a * Number(x.f.recOdds), 1);
         const prob = legs.reduce((a, x) => a * x.recProb, 1);
-        cards.push(`
+        funCards.push(`
           <div class="parlay-card">
             <div class="parlay-title">
-              <span style="color:#60a5fa;">⚡ 稳健 4 串 1（高倍进阶 · 轻仓）</span>
+              <span style="color:#f59e0b;">🎰 高倍 4 串 1（娱乐彩蛋 · 连黑属常态）</span>
               <span class="pill">约 <strong>${odd.toFixed(2)}倍</strong> · 联合胜率 ${(prob*100).toFixed(0)}%</span>
             </div>
             ${legs.map(x => fmtLeg(x, false)).join('')}
-            ${evalStraightNote(legs, '4串1', 70)}
+            <div class="parlay-warn">⚠️ 数学真相：4串1 必须 4 场全中（哪怕单场65%胜率，4场全中也仅17.8%），仅限极小额娱乐，严禁重注！</div>
           </div>`);
-      } else {
-        cards.push(`<div class="parlay-card"><div class="parlay-title"><span style="color:#60a5fa;">⚡ 稳健 4 串 1</span></div><div class="parlay-warn">⚠️ ${scopeLabel}仅有 ${cleanStraight.length} 场合格比赛，凑不够 4 场有把握的串，强烈建议别硬凑 4 串 1，改看 2 串 1 即可！</div></div>`);
       }
 
-      // 6. 🎯 比分波胆 2串1 & 3串1（延续“挑低总进球 + 3比分小包围”推荐方式）
+      // 5. 🎯 比分波胆 2串1 & 3串1（同样收入高倍娱乐彩蛋折叠区）
       const scoreSorted = cands
         .filter(x => x.top3.length >= 3 && x.totXg > 0)
         .sort((a, b) => {
@@ -1015,41 +1024,42 @@ MOBILE_HTML = r"""<!DOCTYPE html>
           </div>
         </div>`;
 
-      // 6A. 比分波胆 2串1
       if (scoreSorted.length >= 2) {
         const legs = scoreSorted.slice(0, 2);
         const p1 = legs.reduce((a, x) => a * x.top1Prob, 1);
         const p3 = legs.reduce((a, x) => a * x.top3Sum, 1);
-        const strictOk = legs.every(x => x.totXg <= 3.05 && x.top3Sum >= 0.28);
-        cards.push(`
+        funCards.push(`
           <div class="parlay-card">
             <div class="parlay-title">
-              <span style="color:#c084fc;">🎯 比分波胆 2 串 1（3比分小包围）</span>
-              <span class="pill">3×3包围(9注)命中 <strong>${(p3*100).toFixed(1)}%</strong> · 首选直串 ${(p1*100).toFixed(1)}%</span>
+              <span style="color:#c084fc;">🎯 比分波胆 2 串 1（3×3小包围彩蛋）</span>
+              <span class="pill">9注包围 <strong>${(p3*100).toFixed(1)}%</strong> · 首选直串 ${(p1*100).toFixed(1)}%</span>
             </div>
             ${legs.map(fmtScoreLeg).join('')}
-            ${strictOk
-              ? `<div class="parlay-ok">✅ 两场均属低进球密集局：建议用「3×3=9注」小包围娱乐（赔率通常 40~70 倍），轻仓以小博大。</div>`
-              : `<div class="parlay-warn">⚠️ 实话提醒：${scopeLabel}仅 ${legs.filter(x=>x.totXg<=3.05&&x.top3Sum>=0.28).length}/2 场达到黄金低比分标准，其余场次比分偏散；波胆 2串1 无特别有把握组合，建议只单买第 1 场 3 比分小包围或极小额娱乐！</div>`}
+            <div class="parlay-warn">⚠️ 波胆串属高倍以小博大彩蛋，仅建议极小额娱乐。</div>
           </div>`);
       }
 
-      // 6B. 比分波胆 3串1
       if (scoreSorted.length >= 3) {
         const legs = scoreSorted.slice(0, 3);
         const p1 = legs.reduce((a, x) => a * x.top1Prob, 1);
         const p2 = legs.reduce((a, x) => a * x.top2Sum, 1);
-        const p3 = legs.reduce((a, x) => a * x.top3Sum, 1);
-        const goodCnt = legs.filter(x => x.totXg <= 3.05 && x.top3Sum >= 0.28).length;
-        cards.push(`
+        funCards.push(`
           <div class="parlay-card" style="grid-column:1/-1;">
             <div class="parlay-title">
-              <span style="color:#e879f9;">🎰 比分波胆 3 串 1（高倍彩蛋 · 前2比分2×2×2=8注复式）</span>
-              <span class="pill">2×2×2(8注)命中 <strong>${(p2*100).toFixed(1)}%</strong> · 3×3×3(27注) ${(p3*100).toFixed(1)}% · 首选直串 ${(p1*100).toFixed(2)}%</span>
+              <span style="color:#e879f9;">🎰 比分波胆 3 串 1（百里挑一高倍彩蛋 · 2×2×2=8注）</span>
+              <span class="pill">8注包围 <strong>${(p2*100).toFixed(1)}%</strong> · 首选直串 ${(p1*100).toFixed(2)}%</span>
             </div>
             ${legs.map(fmtScoreLeg).join('')}
-            <div class="parlay-warn">⚠️ 理性风控提醒：${goodCnt<3 ? `${scopeLabel}仅 ${goodCnt}/3 场属于黄金低比分密集局，暂无特别有把握的比分 3 串 1；` : ''}比分 3 串 1 本身属于百里挑一的高倍彩票彩蛋（首选直串命中仅 ${(p1*100).toFixed(2)}%），如要娱乐建议只用每场前 2 个比分做 8 注极小额尝试，切忌重注！</div>
+            <div class="parlay-warn">⚠️ 理性提醒：波胆 3 串 1 命中极低，仅限极小额彩票娱乐，切忌重注！</div>
           </div>`);
+      }
+
+      if (funCards.length) {
+        cards.push(`
+          <details style="grid-column:1/-1;background:rgba(15,23,42,.65);border:1px dashed rgba(245,158,11,.42);border-radius:10px;padding:8px 11px;">
+            <summary style="cursor:pointer;font-size:12px;font-weight:800;color:#fbbf24;">🎰 点击展开高倍娱乐彩蛋区（4串1 / 波胆2串1 / 波胆3串1 · 连黑属常态，绝非稳胆）</summary>
+            <div class="parlay-grid" style="margin-top:9px;">${funCards.join('')}</div>
+          </details>`);
       }
 
       if (!cards.length) {
@@ -1233,6 +1243,8 @@ MOBILE_HTML = r"""<!DOCTYPE html>
               <div class="pill-row">
                 <span class="pill">预计进球(xG) ${p.final_home_xg.toFixed(2)}:${p.final_away_xg.toFixed(2)}</span>
                 <span class="pill">大2.5球 ${((p.over_25_prob||0)*100).toFixed(0)}%</span>
+                ${lot.recommended_handicap ? `<span class="pill" style="border-color:#38bdf8;color:#7dd3fc;">🎯 让球单选：<strong>${lot.recommended_handicap.label}</strong> ${(lot.recommended_handicap.prob*100).toFixed(0)}%</span>` : ''}
+                ${p.recommended_outcome === 'D' ? `<span class="tag-upset">⚖️ 高赔平局单挑</span>` : ''}
                 ${ev ? `<span class="pill" style="border-color:#22c55e;color:#4ade80;">💎 ${ev.label}赔率划算(正EV)</span>` : ''}
               </div>
               ${c && c.play_advice ? `<div style="font-size:11px;color:#e2e8f0;margin-top:4px;">${c.play_advice}</div>` : ''}
@@ -1397,10 +1409,21 @@ MOBILE_HTML = r"""<!DOCTYPE html>
       const uclBox = renderCompBox('⭐ 欧冠专属实盘复盘', 'ucl', rs.ucl_summary, rs.parlay_review_ucl);
       const top5Box = renderCompBox('🌍 五大联赛实盘复盘', 'top5', rs.top5_summary, rs.parlay_review_top5, top5Pills ? `<div class="pill-row">${top5Pills}</div>` : '');
 
+      const auditDate = rs.audit_start_date || '2026-12-01';
+      const as = rs.audit_summary;
+      const bs = rs.beta_summary;
+      const auditBanner = `
+        <div style="margin:8px 0;padding:8px 11px;border-radius:9px;background:rgba(16,185,129,.10);border:1px solid rgba(16,185,129,.40);font-size:12px;line-height:1.6;">
+          <strong style="color:#34d399;">🔒 公开实盘公证期（${auditDate} 起 · v2.5 参数封冻 14 天）</strong>：
+          ${as ? `已公证 <strong>${as.total}</strong> 场 · 单选命中 <strong>${as.hits}/${as.total} (${(as.acc*100).toFixed(1)}%)</strong>${as.flat_profit!=null ? ` · 均注100元 <strong style="color:${as.flat_profit>=0?'#4ade80':'#f87171'};">${as.flat_profit>=0?'+':''}${as.flat_profit}元 (ROI ${as.flat_roi>=0?'+':''}${as.flat_roi}%)</strong>` : ''}` : '明日开赛正式启跑（每单预测与配串均在赛前于 GitHub 公开上链锁死，零事后修改）'}
+          ${bs ? ` &nbsp;|&nbsp; <span style="color:var(--muted);">🧪 内测调参期(11-25~11-30)：${bs.hits}/${bs.total}(${(bs.acc*100).toFixed(1)}%)${bs.flat_profit!=null?` · ${bs.flat_profit>=0?'+':''}${bs.flat_profit}元`:''}</span>` : ''}
+        </div>`;
+
       let summaryHtml = `
         <div>全站累计复盘 <strong>${rs.total}</strong> 场 | 单选(3选1)命中 <strong>${rs.outcome_hits}/${rs.total} (${(rs.outcome_acc*100).toFixed(1)}%)</strong> |
         前3比分(Top3) <strong>${rs.top3_hits} 场 (${(rs.top3_acc*100).toFixed(1)}%)</strong>
         ${rs.flat_profit != null ? ` | 单场均注100元 <strong style="color:${rs.flat_profit>=0?'#4ade80':'#f87171'};">${rs.flat_profit>=0?'+':''}${rs.flat_profit}元 (ROI ${rs.flat_roi>=0?'+':''}${rs.flat_roi}%)</strong>` : ''}</div>
+        ${auditBanner}
       `;
       if (curRevScope === 'ALL') {
         summaryHtml += `<div class="comp-split-grid">${uclBox}${top5Box}</div>`;
@@ -1478,10 +1501,14 @@ MOBILE_HTML = r"""<!DOCTYPE html>
             </div>
           </div>` : '';
 
+        const phaseBadge = day >= auditDate
+          ? `<span class="tag-val" style="margin-left:6px;">🔒公开公证期</span>`
+          : `<span class="pill" style="margin-left:6px;color:var(--muted);">🧪内测调参期</span>`;
+
         return `
           <div class="day-group">
             <div class="day-head ${isUcl ? 'ucl-head' : ''}">
-              <span>${isUcl ? `⭐ 欧冠专属复盘 · ${day}` : `🌍 五大联赛复盘 · ${day}`} <span style="font-size:11px;font-weight:500;opacity:.85;">（按赛前把握度从高到低）</span></span>
+              <span>${isUcl ? `⭐ 欧冠专属复盘 · ${day}` : `🌍 五大联赛复盘 · ${day}`}${phaseBadge} <span style="font-size:11px;font-weight:500;opacity:.85;">（按赛前把握度从高到低）</span></span>
               <span style="font-size:12px;font-weight:700;color:${isUcl?'#fde047':'var(--accent)'};">
                 当日命中 <strong>${dHits}/${dayItems.length} (${dAcc}%)</strong>
                 ${dProfit != null ? ` · 单场均注100元 <strong style="color:${dProfit>=0?'#4ade80':'#f87171'};">${dProfit>=0?'+':''}${dProfit.toFixed(1)}元</strong>` : ''}

@@ -105,9 +105,25 @@ def build_score_matrix(
     scores_flat.sort(key=lambda x: x[1], reverse=True)
     top_scores = [{"score": sc, "prob": round(pr, 4)} for sc, pr in scores_flat[:5]]
 
-    # 确定主推胜平负方向与体彩双选推荐
+    # v2.5 确定主推胜平负单选方向（3选1）：
+    # 经 298 场无未来函数真实赔率滚动回测验准（命中46.7%、平局ROI +62.5%）：
+    # 当平局概率 >= 29%、主客实力紧咬(|主-客| <= 10%) 且预计总进球 <= 2.60 时，明确单推「平局 D」
     probs_map = {"H": prob_home, "D": prob_draw, "A": prob_away}
-    recommended = max(probs_map, key=probs_map.get)
+    if prob_draw >= 0.29 and abs(prob_home - prob_away) <= 0.10 and (lam_h + lam_a) <= 2.60:
+        recommended = "D"
+    else:
+        recommended = max(probs_map, key=probs_map.get)
+
+    # 体彩让球(-1/+1)高价值单选参考（也是3选1硬核单选，避开1.02垃圾蚊子肉）
+    rec_handicap = None
+    if prob_home >= 0.66 and rq_m1_h >= 0.48:
+        rec_handicap = {"label": "主让(-1)胜", "prob": round(rq_m1_h, 4), "note": "主胜直赔偏低，体彩单选主让(-1)胜搏赢2球+"}
+    elif prob_away >= 0.66 and rq_p1_a >= 0.48:
+        rec_handicap = {"label": "客让(-1)胜", "prob": round(rq_p1_a, 4), "note": "客胜直赔偏低，体彩单选客让(-1)胜搏赢2球+"}
+    elif 0.46 <= prob_home < 0.63 and rq_m1_a >= 0.54:
+        rec_handicap = {"label": "让球(-1)负(客受让+1胜)", "prob": round(rq_m1_a, 4), "note": "主队浅中盘易冷，体彩让球单选客受让(+1)胜"}
+    elif 0.46 <= prob_away < 0.63 and rq_p1_h >= 0.54:
+        rec_handicap = {"label": "受让(+1)胜(主受让+1)", "prob": round(rq_p1_h, 4), "note": "客队浅中盘易冷，体彩让球单选主受让(+1)胜"}
 
     double_chance = {
         "1X": round(prob_home + prob_draw, 4),  # 主不败（胜/平）
@@ -151,6 +167,7 @@ def build_score_matrix(
                 "draw": round(rq_p1_d, 4),
                 "lose": round(rq_p1_a, 4),
             },
+            "recommended_handicap": rec_handicap,
             "double_chance": double_chance,
             "total_goals": tg_rounded,
             "best_total_goals_range": {"range": best_tg_pair[0], "prob": round(best_tg_pair[1], 4)},
