@@ -21,6 +21,7 @@ from database import (
     list_matches_with_predictions,
     list_reviews,
     list_tuning_lessons,
+    save_parlay_snapshot,
 )
 from engine.predictor import compute_confidence_score
 from engine.review_engine import summarize_review_performance
@@ -38,6 +39,105 @@ def _parse_json_safe(raw: Any, default: Any) -> Any:
         return json.loads(raw)
     except Exception:
         return default
+
+
+def _lock_upcoming_parlays(matches_out: list[Dict[str, Any]]) -> None:
+    """将未来 30 小时内未开赛的推荐配串按比赛日提前锁进 parlay_snapshots 表，确保赛后严格核对原单"""
+    now_utc = datetime.now(timezone.utc)
+    by_day: Dict[str, list[Dict[str, Any]]] = {}
+    for m in matches_out:
+        if m.get("status") != "SCHEDULED" or not m.get("prediction"):
+            continue
+        try:
+            kdt = datetime.fromisoformat(str(m["kickoff_utc"]).replace("Z", "+00:00"))
+        except Exception:
+            continue
+        hours_left = (kdt - now_utc).total_seconds() / 3600.0
+        if 0.2 <= hours_left <= 30.0:
+            day = str(m.get("kickoff_bjt") or "")[:10]
+            if day:
+                by_day.setdefault(day, []).append(m)
+
+    for day, items in by_day.items():
+        cands = []
+        for m in items:
+            p = m["prediction"]
+            conf = p.get("confidence") or {}
+            t_note = str(p.get("traffic_note") or "")
+            if p.get("traffic_light") == "RED" or ("看法" in t_note and "打架" in t_note):
+                continue
+            oh = m.get("odds_history") or []
+            last_od = oh[-1] if oh else {}
+            rec = p.get("recommended_outcome")
+            rec_odd = {"H": last_od.get("home_odds"), "D": last_od.get("draw_odds"), "A": last_od.get("away_odds")}.get(rec)
+            sc = float(conf.get("score") or 0)
+            is_banker = bool(p.get("traffic_light") == "GREEN" and sc >= 75 and rec_odd and float(rec_odd) <= 1.55)
+            is_trap = bool(conf.get("is_mid_home_trap"))
+            cands.append({"m": m, "p": p, "sc": sc, "rec": rec, "rec_odd": float(rec_odd) if rec_odd else None, "is_banker": is_banker, "is_trap": is_trap})
+
+        clean = [x for x in cands if x["rec_odd"] and x["rec_odd"] >= 1.18]
+        clean.sort(
+            key=lambda x: (
+                1 if x["is_banker"] else 0,
+                1 if (x["p"].get("traffic_light") == "GREEN" and not x["is_trap"]) else 0,
+                1 if x["p"].get("traffic_light") == "GREEN" else 0,
+                x["sc"],
+            ),
+            reverse=True,
+        )
+        greens = [x for x in clean if x["p"].get("traffic_light") == "GREEN"]
+
+        def _save_straight(name: str, legs: list[Dict[str, Any]]) -> None:
+            comb = 1.0
+            out_legs = []
+            for x in legs:
+                comb *= x["rec_odd"]
+                out_legs.append(
+                    {
+                        "match_id": x["m"]["match_id"],
+                        "match": f"{x['m']['home_team_cn']} vs {x['m']['away_team_cn']}",
+                        "league": x["m"]["league_name"],
+                        "pick_code": x["rec"],
+                        "pick_odds": round(x["rec_odd"], 3),
+                        "conf": round(x["sc"], 1),
+                    }
+                )
+            save_parlay_snapshot(day, name, "straight", out_legs, round(comb, 2))
+
+        if len(clean) >= 2:
+            _save_straight("稳健 2串1", (greens if len(greens) >= 2 else clean)[:2])
+        vpool = greens if len(greens) >= 2 else clean
+        if len(vpool) >= 2:
+            b1 = next((x for x in vpool if x["is_banker"]), None) or next((x for x in vpool if x["rec_odd"] < 1.60), vpool[0])
+            v1 = next((x for x in vpool if x["m"]["match_id"] != b1["m"]["match_id"] and x["rec_odd"] >= 1.75), None)
+            if b1 and v1:
+                _save_straight("稳带搏 2串1", [b1, v1])
+        if len(clean) >= 3:
+            _save_straight("稳健 3串1", (greens if len(greens) >= 3 else clean)[:3])
+        if len(clean) >= 4:
+            _save_straight("稳健 4串1", (greens if len(greens) >= 4 else clean)[:4])
+
+        sc_pool = []
+        for x in cands:
+            t3 = x["p"].get("top3_scores") or []
+            if len(t3) >= 3:
+                t3_sum = sum(float(s.get("prob") or 0) for s in t3[:3])
+                tot_xg = float(x["p"].get("final_home_xg") or 0) + float(x["p"].get("final_away_xg") or 0)
+                good = 1 if (0 < tot_xg <= 3.05 and t3_sum >= 0.28) else 0
+                sc_pool.append((x, [s.get("score", "") for s in t3[:3]], t3_sum, good))
+        sc_pool.sort(key=lambda t: (t[3], t[2]), reverse=True)
+        if len(sc_pool) >= 2:
+            out_sc = [
+                {
+                    "match_id": t[0]["m"]["match_id"],
+                    "match": f"{t[0]['m']['home_team_cn']} vs {t[0]['m']['away_team_cn']}",
+                    "league": t[0]["m"]["league_name"],
+                    "top3": t[1],
+                    "conf": round(t[0]["sc"], 1),
+                }
+                for t in sc_pool[:2]
+            ]
+            save_parlay_snapshot(day, "波胆2串1(3×3包围)", "score", out_sc, None)
 
 
 def export_static_site() -> Dict[str, Any]:
@@ -128,6 +228,9 @@ def export_static_site() -> Dict[str, Any]:
                 ],
             }
         )
+
+    # v2.3 赛前自动锁死今日/明日推荐配串快照（只含硬核3选1单选，一旦锁死绝不事后修改）
+    _lock_upcoming_parlays(matches_out)
 
     reviews = list_reviews(limit=100)
     for r in reviews:
@@ -398,14 +501,14 @@ MOBILE_HTML = r"""<!DOCTYPE html>
     <div class="kpi-grid">
       <div class="kpi"><div class="kpi-l">近期焦点赛程</div><div class="kpi-v" id="kUp">-</div><div class="kpi-s" id="kSnap">盘口快照 -</div></div>
       <div class="kpi"><div class="kpi-l">实盘赛后命中率</div><div class="kpi-v" id="kRevAcc">-</div><div class="kpi-s" id="kRevSub">待核对</div></div>
-      <div class="kpi"><div class="kpi-l">高把握(≥68分)猜中</div><div class="kpi-v" id="kHighAcc" style="color:#4ade80;">-</div><div class="kpi-s" id="kClv">防冷双选 -</div></div>
+      <div class="kpi"><div class="kpi-l">高把握(≥68分)单选猜中</div><div class="kpi-v" id="kHighAcc" style="color:#4ade80;">-</div><div class="kpi-s" id="kClv">均注100元 -</div></div>
       <div class="kpi"><div class="kpi-l">45天历史无作弊验准</div><div class="kpi-v" id="kBt">-</div><div class="kpi-s" id="kBtSub">五大联赛真实统计</div></div>
     </div>
 
     <!-- Tab 1: 赛程预测 -->
     <div id="tab-matches" class="section active">
       <div class="legend">
-        <div>🟢绿灯=模型和全球赔率看法一致(最稳优先看) &nbsp;|&nbsp; 🟡黄灯=看法有分歧或临场轮换(建议防平/看首发) &nbsp;|&nbsp; 🔴红灯=反向砸盘或分歧太大(慎碰)</div>
+        <div>🟢绿灯=模型和全球赔率看法一致(优先看) &nbsp;|&nbsp; 🟡黄灯=存在分歧或临场轮换(等首发/轻注或观望) &nbsp;|&nbsp; 🔴红灯=反向砸盘或分歧太大(跳过) · <strong>全部硬核3选1(主胜/平局/客胜)，绝不写“不输”和稀泥</strong></div>
         <div style="margin-top:4px;color:#94a3b8;">📖 <strong>小白词典：</strong>xG=预计进球数 · EV=赔率划不划算(正EV=赔率给高了) · ROI=每场均注100元回报率 · Top3=最可能踢出的前3个比分 · CLV=临场赔率涨跌</div>
       </div>
       <div class="filter-bar">
@@ -741,7 +844,7 @@ MOBILE_HTML = r"""<!DOCTYPE html>
         if (!allGreen) reasons.push('包含🟡黄灯分歧场');
         if (hasMidTrap) reasons.push('含1.50~1.80中低赔主胜易平陷阱');
         if (minSc < minGoodScore) reasons.push(`最低场把握仅 ${minSc.toFixed(0)} 分`);
-        return `<div class="parlay-warn">⚠️ 实话提醒：${scopeLabel}没有特别有把握的 ${nName}（${reasons.join('、')}），以上为次优备选，不建议重注，优先缩成 2串1 或看防冷双选！</div>`;
+        return `<div class="parlay-warn">⚠️ 实话提醒：${scopeLabel}没有特别有把握的 ${nName}（${reasons.join('、')}），以上为次优备选，不建议重注，优先缩成 2串1 或直接观望跳过！</div>`;
       };
 
       // 1. 稳健 2串1
@@ -752,11 +855,11 @@ MOBILE_HTML = r"""<!DOCTYPE html>
         cards.push(`
           <div class="parlay-card">
             <div class="parlay-title">
-              <span style="color:#93c5fd;">🛡️ 稳健 2 串 1（首选黄金串）</span>
+              <span style="color:#93c5fd;">🛡️ 稳健 2 串 1（单选3选1·全中才算红）</span>
               <span class="pill">约 <strong>${odd.toFixed(2)}倍</strong> · 联合胜率 ${(prob*100).toFixed(0)}%</span>
             </div>
             ${legs.map(x => fmtLeg(x, false)).join('')}
-            ${evalStraightNote(legs, '2串1', 68)}
+            ${evalStraightNote(legs, '2串1', 70)}
           </div>`);
       } else {
         cards.push(`<div class="parlay-card"><div class="parlay-title"><span style="color:#93c5fd;">🛡️ 稳健 2 串 1</span></div><div class="parlay-warn">⚠️ ${scopeLabel}合格场次不足 2 场，暂无特别有把握的 2 串 1，建议观望或改看「本轮全部未开赛」。</div></div>`);
@@ -764,7 +867,7 @@ MOBILE_HTML = r"""<!DOCTYPE html>
 
       // 2. 稳带搏 2串1（1真稳胆≤1.55 + 1高赔价值单）
       const vPool = greenOnly.length >= 2 ? greenOnly : cleanStraight;
-      const banker1 = vPool.find(x => x.f.isBanker && x.f.recOdds >= 1.25 && x.f.recOdds <= 1.55) || vPool.find(x => x.f.recOdds >= 1.25 && x.f.recOdds < 1.60) || vPool[0];
+      const banker1 = vPool.find(x => x.f.isBanker && x.f.recOdds >= 1.18 && x.f.recOdds <= 1.55) || vPool.find(x => x.f.recOdds >= 1.18 && x.f.recOdds < 1.60) || vPool[0];
       const value1 = vPool.find(x => banker1 && x.m.match_id !== banker1.m.match_id && x.f.recOdds >= 1.75);
       if (banker1 && value1) {
         const legs = [banker1, value1];
@@ -773,7 +876,7 @@ MOBILE_HTML = r"""<!DOCTYPE html>
         cards.push(`
           <div class="parlay-card">
             <div class="parlay-title">
-              <span style="color:#4ade80;">💎 稳带搏 2 串 1（1稳胆 + 1高赔价值）</span>
+              <span style="color:#4ade80;">💎 稳带搏 2 串 1（1真稳胆 + 1高赔单选）</span>
               <span class="pill">约 <strong>${odd.toFixed(2)}倍</strong> · 联合胜率 ${(prob*100).toFixed(0)}%</span>
             </div>
             ${legs.map(x => fmtLeg(x, false)).join('')}
@@ -789,14 +892,14 @@ MOBILE_HTML = r"""<!DOCTYPE html>
         cards.push(`
           <div class="parlay-card">
             <div class="parlay-title">
-              <span style="color:#38bdf8;">🔥 稳健 3 串 1（3场精选直串）</span>
+              <span style="color:#38bdf8;">🔥 稳健 3 串 1（3场精选单选直串）</span>
               <span class="pill">约 <strong>${odd.toFixed(2)}倍</strong> · 联合胜率 ${(prob*100).toFixed(0)}%</span>
             </div>
             ${legs.map(x => fmtLeg(x, false)).join('')}
-            ${evalStraightNote(legs, '3串1', 68)}
+            ${evalStraightNote(legs, '3串1', 70)}
           </div>`);
       } else {
-        cards.push(`<div class="parlay-card"><div class="parlay-title"><span style="color:#38bdf8;">🔥 稳健 3 串 1</span></div><div class="parlay-warn">⚠️ ${scopeLabel}没有凑够 3 场稳健绿灯赛程，宁缺毋滥，建议只玩 2 串 1 或防冷双选。</div></div>`);
+        cards.push(`<div class="parlay-card"><div class="parlay-title"><span style="color:#38bdf8;">🔥 稳健 3 串 1</span></div><div class="parlay-warn">⚠️ ${scopeLabel}没有凑够 3 场稳健绿灯赛程，宁缺毋滥，建议只玩 2 串 1 或观望跳过。</div></div>`);
       }
 
       // 4. 稳健 4串1（严格带把握度体检与防坑说明）
@@ -815,22 +918,6 @@ MOBILE_HTML = r"""<!DOCTYPE html>
           </div>`);
       } else {
         cards.push(`<div class="parlay-card"><div class="parlay-title"><span style="color:#60a5fa;">⚡ 稳健 4 串 1</span></div><div class="parlay-warn">⚠️ ${scopeLabel}仅有 ${cleanStraight.length} 场合格比赛，凑不够 4 场有把握的串，强烈建议别硬凑 4 串 1，改看 2 串 1 即可！</div></div>`);
-      }
-
-      // 5. 防冷双选 3串1（专治平局，实盘双选命中率94%+思路）
-      const dcPool = cands.filter(x => x.dcProb >= 0.68).sort((a, b) => (b.p.traffic_light === 'GREEN' ? 1 : 0) - (a.p.traffic_light === 'GREEN' ? 1 : 0) || b.dcProb - a.dcProb);
-      if (dcPool.length >= 3) {
-        const legs = dcPool.slice(0, 3);
-        const prob = legs.reduce((a, x) => a * x.dcProb, 1);
-        cards.push(`
-          <div class="parlay-card">
-            <div class="parlay-title">
-              <span style="color:#fbbf24;">🧱 防冷不输 3 串 1（专治平局爆冷）</span>
-              <span class="pill">联合防冷概率 <strong>${(prob*100).toFixed(0)}%</strong></span>
-            </div>
-            ${legs.map(x => fmtLeg(x, true)).join('')}
-            <div class="parlay-ok">✅ 稳妥抗冷思路：每场均覆盖胜+平（或平+负），专治 1-1 / 2-2 平局坑。</div>
-          </div>`);
       }
 
       // 6. 🎯 比分波胆 2串1 & 3串1（延续“挑低总进球 + 3比分小包围”推荐方式）
@@ -952,7 +1039,7 @@ MOBILE_HTML = r"""<!DOCTYPE html>
         document.getElementById('kRevSub').textContent = `${rs.outcome_hits}/${rs.total}场${roiTxt}`;
         const hi = (rs.tier_stats || {})['高把握(≥68分)'];
         document.getElementById('kHighAcc').textContent = hi ? `${(hi.acc*100).toFixed(0)}% (${hi.hits}/${hi.total})` : '-';
-        document.getElementById('kClv').textContent = rs.double_chance_acc != null ? `防冷双选中 ${(rs.double_chance_acc*100).toFixed(0)}%` : '持续统计中';
+        document.getElementById('kClv').textContent = rs.flat_profit != null ? `单场均注100元 ${rs.flat_profit>=0?'+':''}${rs.flat_profit}元` : '硬核3选1统计';
       }
       if (DATA.backtest) {
         document.getElementById('kBt').textContent = (DATA.backtest.outcome_accuracy * 100).toFixed(1) + '%';
@@ -1070,8 +1157,8 @@ MOBILE_HTML = r"""<!DOCTYPE html>
                 ${injCnt > 0 ? `<span class="tag-inj">🏥 伤停${injCnt}人</span>` : ''}
               </div>
               <div class="pill-row">
-                ${dc['1X'] ? `<span class="pill">${p.final_prob_home>=p.final_prob_away ? `防冷主不输 ${(dc['1X']*100).toFixed(0)}%` : `防冷客不输 ${(dc['X2']*100).toFixed(0)}%`}</span>` : ''}
                 <span class="pill">预计进球(xG) ${p.final_home_xg.toFixed(2)}:${p.final_away_xg.toFixed(2)}</span>
+                <span class="pill">大2.5球 ${((p.over_25_prob||0)*100).toFixed(0)}%</span>
                 ${ev ? `<span class="pill" style="border-color:#22c55e;color:#4ade80;">💎 ${ev.label}赔率划算(正EV)</span>` : ''}
               </div>
               ${c && c.play_advice ? `<div style="font-size:11px;color:#e2e8f0;margin-top:4px;">${c.play_advice}</div>` : ''}
@@ -1138,11 +1225,7 @@ MOBILE_HTML = r"""<!DOCTYPE html>
         </div>
 
         <div class="box">
-          <h4>🎫 常见体彩玩法概率 & 赔率性价比（看懂再参考）</h4>
-          <div class="pill-row">
-            ${dc['1X'] ? `<span class="pill">防冷·${m.home_team_cn}不输(胜/平) <strong>${(dc['1X']*100).toFixed(1)}%</strong></span>
-            <span class="pill">防冷·${m.away_team_cn}不输(平/负) <strong>${(dc['X2']*100).toFixed(1)}%</strong></span>` : ''}
-          </div>
+          <h4>🎫 常见体彩玩法概率 & 赔率性价比（硬核单选，不写双选和稀泥）</h4>
           <div class="pill-row">
             ${rm1.win !== undefined ? `<span class="pill">让球(-1)：主赢2球+ ${(rm1.win*100).toFixed(0)}% / 刚好赢1球 ${(rm1.draw*100).toFixed(0)}% / 主不胜 ${(rm1.lose*100).toFixed(0)}%</span>` : ''}
             ${rp1.win !== undefined ? `<span class="pill">受让(+1)：主不输 ${(rp1.win*100).toFixed(0)}% / 客刚好赢1球 ${(rp1.draw*100).toFixed(0)}% / 客赢2球+ ${(rp1.lose*100).toFixed(0)}%</span>` : ''}
@@ -1209,16 +1292,15 @@ MOBILE_HTML = r"""<!DOCTYPE html>
       const prByDay = pr.by_day || {};
       const parlayTotalBlock = prTotals.length
         ? `<div style="margin-top:8px;padding-top:8px;border-top:1px dashed var(--border);">
-             <div style="font-size:12px;font-weight:700;color:#38bdf8;margin-bottom:5px;">🧩 累计配串实战战绩（按每天赛前预测原样核对 · 每单均注100元）</div>
+             <div style="font-size:12px;font-weight:700;color:#38bdf8;margin-bottom:5px;">🧩 累计配串实战战绩（铁律：必须全中才算红单，错1场整单判黑 -100元 · 硬核3选1单选）</div>
              <div class="pill-row">
-               ${prTotals.map(t => `<span class="pill" style="border-color:${t.profit!=null?(t.profit>=0?'#22c55e':'#ef4444'):'var(--border)'};">${t.name}：<strong>${t.hits}/${t.days}天(${(t.acc*100).toFixed(0)}%)</strong>${t.profit!=null?` · <strong style="color:${t.profit>=0?'#4ade80':'#f87171'};">${t.profit>=0?'+':''}${t.profit}元</strong>`:''}</span>`).join('')}
+               ${prTotals.map(t => `<span class="pill" style="border-color:${t.profit!=null?(t.profit>=0?'#22c55e':'#ef4444'):'var(--border)'};">${t.name}：<strong>${t.hits}红${t.misses ?? (t.days-t.hits)}黑(${(t.acc*100).toFixed(0)}%)</strong>${t.profit!=null?` · <strong style="color:${t.profit>=0?'#4ade80':'#f87171'};">${t.profit>=0?'+':''}${t.profit}元</strong>`:''}</span>`).join('')}
              </div>
            </div>`
         : '';
       document.getElementById('revSummary').innerHTML = `
-        累计复盘 <strong>${rs.total}</strong> 场 | 胜平负猜中 <strong>${rs.outcome_hits}/${rs.total} (${(rs.outcome_acc*100).toFixed(1)}%)</strong> |
-        防冷双选(不输)猜中 <strong>${rs.double_chance_hits||0}/${rs.total} (${((rs.double_chance_acc||0)*100).toFixed(1)}%)</strong> |
-        3个候选比分猜中 <strong>${rs.top3_hits} 场 (${(rs.top3_acc*100).toFixed(1)}%)</strong>（第1首选直接猜中 <strong>${rs.exact_top1_hits}</strong> 场）
+        累计复盘 <strong>${rs.total}</strong> 场 | 胜平负单选(3选1)猜中 <strong>${rs.outcome_hits}/${rs.total} (${(rs.outcome_acc*100).toFixed(1)}%)</strong> |
+        前3候选比分(Top3)猜中 <strong>${rs.top3_hits} 场 (${(rs.top3_acc*100).toFixed(1)}%)</strong>（第1首选直中 <strong>${rs.exact_top1_hits}</strong> 场）
         <div class="pill-row" style="margin-top:8px;">${tiers}</div>
         ${roiBlock}
         ${parlayTotalBlock}
@@ -1245,14 +1327,14 @@ MOBILE_HTML = r"""<!DOCTYPE html>
         const dayParlays = prByDay[day] || [];
         const dayParlayHtml = dayParlays.length ? `
           <div class="parlay-wrap" style="margin-bottom:10px;border-color:rgba(168,85,247,.38);">
-            <div style="font-size:13px;font-weight:800;color:#d8b4fe;margin-bottom:8px;">🧩 ${day} 推荐配串实战核对（赛前预测原样还原）</div>
+            <div style="font-size:13px;font-weight:800;color:#d8b4fe;margin-bottom:8px;">🧩 ${day} 推荐配串实战核对（必须全中才算红，错1场整单黑 -100元）</div>
             <div class="parlay-grid">
               ${dayParlays.map(pl => `
-                <div class="parlay-card" style="border-color:${pl.hit?'rgba(34,197,94,.5)':'rgba(239,68,68,.35)'};">
+                <div class="parlay-card" style="border-color:${pl.hit?'rgba(34,197,94,.55)':'rgba(239,68,68,.40)'};">
                   <div class="parlay-title">
-                    <span>${pl.icon} ${pl.name}</span>
+                    <span>${pl.icon} ${pl.name}${pl.locked ? ' <span class="lg-tag">🔒原单锁死</span>' : ''}</span>
                     <span>
-                      <strong style="color:${pl.hit?'#4ade80':'#f87171'};">${pl.hit?'✅ 红单命中':'❌ 黑单未中'}</strong>
+                      <strong style="color:${pl.hit?'#4ade80':'#f87171'};">${pl.hit?'✅ 全中红单':`❌ 错${pl.miss_legs ?? 1}场·整单黑`}</strong>
                       ${pl.combined_odds ? `<span class="pill" style="margin-left:4px;">${pl.combined_odds}倍</span>` : ''}
                       ${pl.profit != null ? `<strong style="margin-left:5px;color:${pl.profit>=0?'#4ade80':'#f87171'};">${pl.profit>=0?'+':''}${pl.profit}元</strong>` : ''}
                     </span>
@@ -1260,7 +1342,7 @@ MOBILE_HTML = r"""<!DOCTYPE html>
                   ${pl.legs.map(lg => `
                     <div class="parlay-leg" style="cursor:default;">
                       <div><span class="lg-tag">${lg.league}</span> <strong>${lg.match}</strong> <span style="color:var(--muted);font-size:11px;">(${lg.conf}分)</span></div>
-                      <div style="white-space:nowrap;"><span>${lg.pick}</span> → <strong style="color:${lg.hit?'#4ade80':'#f87171'};">${lg.score} ${lg.hit?'✅':'❌'}</strong></div>
+                      <div style="white-space:nowrap;"><span>${lg.pick}</span> → <strong style="color:${lg.hit?'#4ade80':'#f87171'};">${lg.score} ${lg.hit?'对':'错'}</strong></div>
                     </div>
                   `).join('')}
                 </div>

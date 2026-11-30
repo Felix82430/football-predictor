@@ -352,17 +352,17 @@ def compute_traffic_light(
     if abnormal_odds_shift and not market_more_bullish and max_diff > MARKET_TRAFFIC_LIGHT["green_max_diff"]:
         return "RED", f"临场赔率突然大变，且和模型看法相差 {diff_pct}%！可能有突发伤病或大资金异动，一定要等赛前1小时看首发，别盲目重注。"
 
-    # 2. v1.9 反向对顶强制防冷：模型和全球主流赔率主推方向正好相反时，绝不给绿灯硬顶市场！
+    # 2. v1.9 反向对顶警示：模型和全球主流赔率主推方向正好相反时，绝不给绿灯硬顶市场！
     if not same_direction:
         if max_diff > 0.12 and not has_strong_intel:
-            return "RED", f"⚠️ 看法严重打架！模型和全球赔率主推方向正好相反（相差 {diff_pct}%），切忌硬顶市场单挑，建议观望或防冷。"
+            return "RED", f"⚠️ 看法严重打架！模型和全球赔率主推方向正好相反（相差 {diff_pct}%），风险极高，建议直接观望跳过。"
         if has_strong_intel:
-            return "YELLOW", f"模型和全球赔率主推方向相反（相差 {diff_pct}%），但我们查到了伤停/赛程理由支撑，可小看冷门或优先防平。"
-        return "YELLOW", f"⚠️ 看法打架：模型和全球赔率主推方向相反（相差 {diff_pct}%），别硬顶市场单挑独赢，稳妥优先防平或等看首发。"
+            return "YELLOW", f"模型和全球赔率主推方向相反（相差 {diff_pct}%），但查到了伤停/赛程理由支撑，可轻注搏冷单挑。"
+        return "YELLOW", f"⚠️ 看法打架：模型和全球赔率主推方向相反（相差 {diff_pct}%），建议等赛前1小时看首发，或轻注搏冷单挑。"
 
     if max_diff <= MARKET_TRAFFIC_LIGHT["green_max_diff"]:
         if has_lineup_rotation:
-            return "YELLOW", f"⚠️ 临场轮换降档：虽与赔率方向一致（差 {diff_pct}%），但检测到球队换了3名以上主力，小心留力或残阵翻车，优先防平！"
+            return "YELLOW", f"⚠️ 临场轮换降档：虽与赔率方向一致（差 {diff_pct}%），但检测到球队换了3名以上主力，小心强队留力或残阵翻车，建议观望跳过。"
         return "GREEN", f"数据模型和全球主流赔率看法高度一致（相差仅 {diff_pct}%），没有明显暗雷，参考价值高。"
 
     # 3. 主推方向完全一致且市场比模型更看好（豪门偏热场景），不再误杀成红灯
@@ -370,13 +370,13 @@ def compute_traffic_light(
         if has_lineup_rotation:
             return "YELLOW", f"⚠️ 临场轮换降档：虽同向共振，但检测到临场换了3名以上主力，警惕强队留力翻车。"
         if max_diff <= 0.16:
-            return "GREEN", f"模型与主流赔率方向完全一致（市场更热，相差 {diff_pct}%），稳胆方向共识强，但回报偏低可留意让球/防平。"
-        return "YELLOW", f"模型与市场方向一致，但市场过热比模型高出 {diff_pct}%，警惕强队大热倒灶，稳妥可防平或看让球。"
+            return "GREEN", f"模型与主流赔率方向完全一致（市场更热，相差 {diff_pct}%），稳胆方向共识强，可留意胜平负或让球。"
+        return "YELLOW", f"模型与市场方向一致，但市场过热比模型高出 {diff_pct}%，警惕强队大热倒灶，建议留意让球或观望。"
 
     if max_diff <= MARKET_TRAFFIC_LIGHT["yellow_max_diff"]:
         if has_strong_intel:
-            return "YELLOW", f"模型和赔率有 {diff_pct}% 的分歧，但我们查到了伤停/赛程理由支撑，留意冷门或性价比机会。"
-        return "YELLOW", f"模型和赔率有 {diff_pct}% 的分歧，暂时没查到重磅伤停解释，稳妥起见优先防平或等赛前1小时看首发。"
+            return "YELLOW", f"模型和赔率有 {diff_pct}% 的分歧，但查到了伤停/赛程理由支撑，留意高赔搏冷单挑机会。"
+        return "YELLOW", f"模型和赔率有 {diff_pct}% 的分歧，暂时没查到重磅伤停解释，建议等赛前1小时看首发或直接观望。"
 
     return "RED", f"模型和全球赔率分歧太大（相差 {diff_pct}%）！可能存在没公开的伤病或放水战意，极易爆冷，建议看热闹别重注。"
 
@@ -562,26 +562,25 @@ def compute_confidence_score(pred: Dict[str, Any]) -> Dict[str, Any]:
         plain_reasons.append(cap_reason)
 
     side_word = "主胜" if rec_code == "H" else ("客胜" if rec_code == "A" else "平局")
-    dc_word = "主队不输(胜/平)" if ph >= pa else "客队不输(平/负)"
 
     if is_reverse_crash:
-        play_advice = "🚫 临场逆向砸盘：资金反向异动极易爆冷，务必看首发别重注"
+        play_advice = "🚫 临场逆向砸盘：资金反向异动极易爆冷，直接观望跳过"
     elif is_upset_value:
-        play_advice = f"⚡ 搏冷/高赔单挑候选：模型看好{side_word}且回报高（只适合轻注单挑，严禁进稳胆串！）"
+        play_advice = f"⚡ 搏冷单挑候选：明确看【{side_word}】且回报高（只适合轻注单挑，严禁进稳胆串！）"
     elif "临场轮换降档" in t_note:
-        play_advice = f"⚠️ 临场轮换提醒：检测到主力轮换3人以上，小心强队留力翻车，求稳只看「{dc_word}」"
+        play_advice = f"⚠️ 临场轮换提醒：检测到主力轮换3人以上，单挑【{side_word}】风险大，建议直接观望跳过"
     elif light == "GREEN" and total >= 75:
-        play_advice = f"🛡️ 真稳胆思路：深盘共识强，可优先看{side_word}（串关稳胆候选）"
+        play_advice = f"🛡️ 真稳胆方向：明确单挑【{side_word}】（深盘共识强，串关稳胆候选）"
     elif is_mid_home_trap:
-        play_advice = f"⚠️ 中低赔主胜警惕防平：市场隐含胜率约 {mkt_rec_p*100:.0f}%，属冷门高发区，求稳看「{dc_word}」慎做重串"
+        play_advice = f"⚠️ 中低赔主胜警示：市场隐含胜率约 {mkt_rec_p*100:.0f}%，属冷门高发区，虽看【主胜】但慎进重串，建议观望或小注"
     elif light == "GREEN" and total >= 65:
-        play_advice = f"🔥 稳健参考：可看{side_word}，串关求稳建议优先配「{dc_word}」"
+        play_advice = f"🔥 稳健单挑：明确看【{side_word}】（理性控制仓位）"
     elif light == "GREEN":
-        play_advice = f"⚖️ 势均力敌：数据一致但实力接近，单挑{side_word}轻注为主，求稳看「{dc_word}」"
+        play_advice = f"⚖️ 实力接近：倾向单挑【{side_word}】，但强弱差距不大，轻注为主或直接跳过"
     elif light == "YELLOW":
-        play_advice = f"🛡️ 防平优先：数据与赔率有分歧，建议等赛前1小时看首发或选「{dc_word}」"
+        play_advice = f"🟡 存在分歧：暂看【{side_word}】，建议等赛前1小时看首发再定，没把握直接跳过"
     else:
-        play_advice = "🚫 高危观望：分歧过大或突然变盘，极易爆冷，建议只看球别重注"
+        play_advice = "🚫 高危观望：分歧过大或突然变盘，直接跳过不碰"
 
     reason = " + ".join(plain_reasons)
     return {

@@ -176,6 +176,18 @@ def init_db() -> None:
                 sent_at TEXT NOT NULL,
                 detail TEXT
             );
+
+            -- 8. 每日赛前推荐配串锁单表（赛前锁死原单，赛后严格按原单核对红黑）
+            CREATE TABLE IF NOT EXISTS parlay_snapshots (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                match_day TEXT NOT NULL,
+                parlay_name TEXT NOT NULL,
+                parlay_kind TEXT NOT NULL,
+                legs_json TEXT NOT NULL,
+                combined_odds REAL,
+                created_at TEXT NOT NULL,
+                UNIQUE(match_day, parlay_name)
+            );
             """
         )
         # 安全热迁移 v1.5 新增列（兼容已有旧数据库零报错）
@@ -603,3 +615,46 @@ def get_latest_backtest() -> Optional[Dict[str, Any]]:
             "SELECT * FROM backtest_runs ORDER BY id DESC LIMIT 1"
         ).fetchone()
         return dict(row) if row else None
+
+
+def save_parlay_snapshot(
+    match_day: str,
+    parlay_name: str,
+    parlay_kind: str,
+    legs: List[Dict[str, Any]],
+    combined_odds: Optional[float],
+) -> None:
+    """赛前锁死当天推荐配串（INSERT OR IGNORE，一旦锁死绝不篡改）"""
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO parlay_snapshots (
+                match_day, parlay_name, parlay_kind, legs_json, combined_odds, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                match_day,
+                parlay_name,
+                parlay_kind,
+                json.dumps(legs, ensure_ascii=False),
+                combined_odds,
+                now_iso(),
+            ),
+        )
+
+
+def list_parlay_snapshots() -> Dict[str, List[Dict[str, Any]]]:
+    """按比赛日返回所有已锁死的赛前配串快照"""
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT * FROM parlay_snapshots ORDER BY match_day DESC, id ASC"
+        ).fetchall()
+    out: Dict[str, List[Dict[str, Any]]] = {}
+    for r in rows:
+        d = dict(r)
+        try:
+            d["legs"] = json.loads(d.get("legs_json") or "[]")
+        except Exception:
+            d["legs"] = []
+        out.setdefault(d["match_day"], []).append(d)
+    return out

@@ -122,18 +122,15 @@ def build_daily_brief_card(items: List[Dict[str, Any]], title_suffix: str = "每
             extra_lines.append(f"• 实战思路：{conf['play_advice']}")
 
         if lot:
-            dc = lot.get("double_chance") or {}
             rq_m1 = lot.get("handicap_minus1") or {}
             rq_p1 = lot.get("handicap_plus1") or {}
             tg_best = lot.get("best_total_goals_range") or {}
             if p["final_prob_home"] >= p["final_prob_away"]:
-                rq_txt = f"主赢2球及以上 {rq_m1.get('win',0)*100:.0f}% / 刚好赢1球 {rq_m1.get('draw',0)*100:.0f}%"
-                dc_txt = f"稳妥防冷(主不输) {dc.get('1X',0)*100:.0f}%"
+                rq_txt = f"让球(-1)：主赢2球+ {rq_m1.get('win',0)*100:.0f}% / 刚好赢1球 {rq_m1.get('draw',0)*100:.0f}%"
             else:
-                rq_txt = f"客赢2球及以上 {rq_p1.get('lose',0)*100:.0f}% / 刚好赢1球 {rq_p1.get('draw',0)*100:.0f}%"
-                dc_txt = f"稳妥防冷(客不输) {dc.get('X2',0)*100:.0f}%"
+                rq_txt = f"受让(+1)：客赢2球+ {rq_p1.get('lose',0)*100:.0f}% / 刚好赢1球 {rq_p1.get('draw',0)*100:.0f}%"
             tg_txt = f"总进球最可能 {tg_best.get('range','')}({tg_best.get('prob',0)*100:.0f}%)" if tg_best else ""
-            extra_lines.append(f"• 常见玩法：{dc_txt} | {rq_txt} | {tg_txt}")
+            extra_lines.append(f"• 常见玩法：{rq_txt} | {tg_txt}")
 
         best_val = ev_info.get("best_value")
         if best_val:
@@ -236,13 +233,8 @@ def build_review_report_card(summary: Dict[str, Any], reviews: List[Dict[str, An
     for k, v in (summary.get("tier_stats") or {}).items():
         tier_lines.append(f"{k}：{v['hits']}/{v['total']}（{v['acc']*100:.1f}%）")
     tier_md = ("\n**按把握度分层表现**：" + " | ".join(tier_lines)) if tier_lines else ""
-    dc_md = (
-        f" | **稳妥防冷(不输)命中**：**{summary['double_chance_hits']}/{summary['total']}（{summary['double_chance_acc']*100:.1f}%）**"
-        if summary.get("double_chance_acc") is not None
-        else ""
-    )
     gr_md = (
-        f" | **🟢绿灯胜平负**：**{summary['green_hits']}/{summary['green_total']}（{summary['green_acc']*100:.1f}%）**"
+        f" | **🟢绿灯单选命中**：**{summary['green_hits']}/{summary['green_total']}（{summary['green_acc']*100:.1f}%）**"
         if summary.get("green_acc") is not None
         else ""
     )
@@ -252,7 +244,7 @@ def build_review_report_card(summary: Dict[str, Any], reviews: List[Dict[str, An
         else ""
     )
     roi_md = (
-        f"\n**💰 模拟每场买100元账本**：累计 **{summary['flat_profit']:+.1f}元 · 回报率(ROI) {summary['flat_roi']:+.1f}%**"
+        f"\n**💰 单场均注100元账本**：累计 **{summary['flat_profit']:+.1f}元 · 回报率(ROI) {summary['flat_roi']:+.1f}%**"
         + (
             f"（仅跟高把握≥68分：{summary['high_tier_profit']:+.1f}元 · ROI {summary['high_tier_roi']:+.1f}%）"
             if summary.get("high_tier_profit") is not None
@@ -264,7 +256,7 @@ def build_review_report_card(summary: Dict[str, Any], reviews: List[Dict[str, An
 
     header_md = (
         f"**累计复盘场次**：**{summary['total']}** 场{gr_md}\n"
-        f"**胜平负猜中率**：**{summary['outcome_acc']*100:.1f}%**（{summary['outcome_hits']}/{summary['total']}）{dc_md}\n"
+        f"**胜平负单选(3选1)命中率**：**{summary['outcome_acc']*100:.1f}%**（{summary['outcome_hits']}/{summary['total']}）\n"
         f"**前3候选比分(Top3)猜中**：**{summary['top3_acc']*100:.1f}%**（{summary['top3_hits']}/{summary['total']}，第1首选直中 {summary['exact_top1_hits']} 场）\n"
         f"**没猜中的原因拆解**：场面占优/前75分钟红牌运气差 {summary['luck_misses']} 场 | 模型需改进 {summary['model_misses']} 场 | 黄红灯提前避雷 {summary['upset_saves']} 次"
         f"{tier_md}{roi_md}{clv_md}"
@@ -274,15 +266,15 @@ def build_review_report_card(summary: Dict[str, Any], reviews: List[Dict[str, An
         {"tag": "div", "text": {"tag": "lark_md", "content": header_md}},
     ]
 
-    # v2.2 飞书每日复盘卡片新增【🧩 推荐配串实战复盘】板块（展示最新比赛日配串红黑与历史累计）
+    # v2.3 飞书每日复盘卡片【🧩 推荐配串实战复盘】（硬核单选，必须全中才算红，错1场整单黑 -100元）
     pr = summary.get("parlay_review") or {}
     pr_by_day = pr.get("by_day") or {}
     pr_totals = pr.get("totals") or []
     if pr_by_day:
         latest_day = sorted(pr_by_day.keys(), reverse=True)[0]
-        day_lines = [f"**🧩 {latest_day} 推荐配串实战核对**（按赛前预测原样还原）"]
+        day_lines = [f"**🧩 {latest_day} 推荐配串实战核对**（硬核3选1 · 必须全中才算红单，错1场整单黑）"]
         for p_item in pr_by_day[latest_day]:
-            st_icon = "✅红单" if p_item["hit"] else "❌黑单"
+            st_icon = "✅全中红单" if p_item["hit"] else f"❌错{p_item.get('miss_legs', 1)}场·整单黑"
             odd_txt = f" · {p_item['combined_odds']}倍" if p_item.get("combined_odds") else ""
             pft_txt = f" · 每单100元 **{p_item['profit']:+.1f}元**" if p_item.get("profit") is not None else ""
             legs_txt = " + ".join(
@@ -294,8 +286,8 @@ def build_review_report_card(summary: Dict[str, Any], reviews: List[Dict[str, An
             sum_bits = []
             for t in pr_totals:
                 p_bit = f"({t['profit']:+.0f}元)" if t.get("profit") is not None else ""
-                sum_bits.append(f"{t['name']} {t['hits']}/{t['days']}天{p_bit}")
-            day_lines.append("**累计配串战绩**：" + " | ".join(sum_bits))
+                sum_bits.append(f"{t['name']} {t['hits']}红{t.get('misses', t['days']-t['hits'])}黑{p_bit}")
+            day_lines.append("**累计配串(全中才算红)**：" + " | ".join(sum_bits))
         elements.append({"tag": "hr"})
         elements.append({"tag": "div", "text": {"tag": "lark_md", "content": "\n".join(day_lines)}})
 
