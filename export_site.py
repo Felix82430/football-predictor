@@ -558,6 +558,7 @@ MOBILE_HTML = r"""<!DOCTYPE html>
     <div class="head-top">
       <div class="brand">
         <span>⚽ 足球量化情报官</span>
+        <a class="upd-btn" style="background:linear-gradient(135deg,#ea580c,#f97316);border-color:#fb923c;text-decoration:none;" href="https://felix82430.github.io/nba-predictor/" title="一键切换到 NBA 篮球量化频道">🏀 切NBA版</a>
         <span class="upd-tag" id="updTime">加载中...</span>
         <button class="upd-btn" id="btnManualUpd" onclick="manualUpdateNow(this)" title="点击立即刷新最新数据或唤醒云端重新抓盘">🔄 立即更新</button>
       </div>
