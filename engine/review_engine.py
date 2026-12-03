@@ -46,17 +46,19 @@ def _calc_brier(ph: float, pd: float, pa: float, actual: str) -> float:
     return round((ph - yh) ** 2 + (pd - yd) ** 2 + (pa - ya) ** 2, 4)
 
 
-def review_finished_matches(custom_notes: Optional[Dict[str, Dict[str, str]]] = None) -> List[Dict[str, Any]]:
+def review_finished_matches(
+    custom_notes: Optional[Dict[str, Dict[str, str]]] = None,
+    force_recheck: bool = False,
+) -> List[Dict[str, Any]]:
     """
-    扫描所有状态为 FINISHED 且有预测记录的比赛，执行赛后核对与原因归因。
-    custom_notes 可由 Antigravity Skill 传入 AI 深度复盘结论（覆盖默认规则归因）。
+    扫描所有状态为 FINISHED 且有预测记录、尚未复盘的新完场比赛，执行赛后核对与原因归因。
+    custom_notes 可由 Antigravity Skill 传入 AI 深度复盘结论（会强制覆盖对应场次）；
+    已复盘过的老比赛默认跳过，避免每次重复请求 60 次外网接口或把历史旧场次当新复盘推送。
     """
     custom_notes = custom_notes or {}
     with get_conn() as conn:
-        finished = [
-            dict(r)
-            for r in conn.execute(
-                """
+        if force_recheck:
+            sql = """
                 SELECT m.*
                 FROM matches m
                 WHERE m.status = 'FINISHED'
@@ -64,10 +66,39 @@ def review_finished_matches(custom_notes: Optional[Dict[str, Dict[str, str]]] = 
                   AND m.away_score IS NOT NULL
                   AND EXISTS (SELECT 1 FROM predictions p WHERE p.match_id = m.match_id)
                 ORDER BY m.kickoff_utc DESC
-                LIMIT 60
+            """
+            params: tuple = ()
+        else:
+            extra_ids = list(custom_notes.keys())
+            if extra_ids:
+                ph = ",".join("?" for _ in extra_ids)
+                sql = f"""
+                    SELECT m.*
+                    FROM matches m
+                    WHERE m.status = 'FINISHED'
+                      AND m.home_score IS NOT NULL
+                      AND m.away_score IS NOT NULL
+                      AND EXISTS (SELECT 1 FROM predictions p WHERE p.match_id = m.match_id)
+                      AND (
+                          NOT EXISTS (SELECT 1 FROM post_match_reviews r WHERE r.match_id = m.match_id)
+                          OR m.match_id IN ({ph})
+                      )
+                    ORDER BY m.kickoff_utc DESC
                 """
-            ).fetchall()
-        ]
+                params = tuple(extra_ids)
+            else:
+                sql = """
+                    SELECT m.*
+                    FROM matches m
+                    WHERE m.status = 'FINISHED'
+                      AND m.home_score IS NOT NULL
+                      AND m.away_score IS NOT NULL
+                      AND EXISTS (SELECT 1 FROM predictions p WHERE p.match_id = m.match_id)
+                      AND NOT EXISTS (SELECT 1 FROM post_match_reviews r WHERE r.match_id = m.match_id)
+                    ORDER BY m.kickoff_utc DESC
+                """
+                params = ()
+        finished = [dict(r) for r in conn.execute(sql, params).fetchall()]
 
     reviewed_list: List[Dict[str, Any]] = []
     for m in finished:

@@ -687,7 +687,7 @@
     async function loadMatches() {
       const status = currentStatus;
       const sort = document.getElementById('sortFilter') ? document.getElementById('sortFilter').value : 'confidence';
-      const d = await api(`/api/matches?league=${currentLeague}&status=${status}&sort=${sort}&limit=100`);
+      const d = await api(`/api/matches?league=${currentLeague}&status=${status}&sort=${sort}&limit=200`);
       const grid = document.getElementById('matchGrid');
       const allItems = d.items || [];
       renderLocalParlays(allItems);

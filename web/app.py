@@ -112,7 +112,7 @@ def get_overview() -> Dict[str, Any]:
         locked_preds = conn.execute("SELECT COUNT(DISTINCT match_id) FROM predictions WHERE is_locked=1").fetchone()[0]
         odds_snaps = conn.execute("SELECT COUNT(*) FROM odds_snapshots").fetchone()[0]
 
-    reviews = list_reviews(limit=200)
+    reviews = list_reviews(limit=2000)
     review_summary = summarize_review_performance(reviews)
     latest_bt = get_latest_backtest()
     if latest_bt and latest_bt.get("details_json"):
@@ -186,7 +186,7 @@ def api_list_matches(
     league: str = "ALL",
     status: str = "ALL",
     sort: str = "confidence",
-    limit: int = 80,
+    limit: int = 150,
 ) -> Dict[str, Any]:
     rows = list_matches_with_predictions(league_code=league, status=status, limit=limit)
     for r in rows:
@@ -282,7 +282,7 @@ def api_analyze_match(match_id: str, req: AnalyzeRequest) -> Dict[str, Any]:
 
 
 @app.post("/api/analyze-upcoming")
-def api_analyze_upcoming(limit: int = 25) -> Dict[str, Any]:
+def api_analyze_upcoming(limit: int = 60) -> Dict[str, Any]:
     """批量对未开赛焦点场次跑第1+2层自动初判模型"""
     ENGINE_CACHE.ensure_loaded()
     rows = list_matches_with_predictions(status="SCHEDULED", limit=limit)
@@ -321,14 +321,14 @@ def api_run_review() -> Dict[str, Any]:
     """先同步最新完场比分，再执行每日赛后自动核对与偏差归因"""
     sync_all_leagues(days_back=5, days_ahead=3)
     reviewed = review_finished_matches()
-    all_reviews = list_reviews(limit=100)
+    all_reviews = list_reviews(limit=2000)
     summary = summarize_review_performance(all_reviews)
     return {"ok": True, "newly_reviewed": len(reviewed), "summary": summary, "reviews": all_reviews}
 
 
 @app.get("/api/reviews")
 def api_get_reviews() -> Dict[str, Any]:
-    reviews = list_reviews(limit=100)
+    reviews = list_reviews(limit=2000)
     for r in reviews:
         try:
             r["top3_scores"] = json.loads(r.get("top3_scores_json") or "[]")
@@ -375,7 +375,7 @@ def api_feishu_test() -> Dict[str, Any]:
 
 @app.post("/api/feishu/push-daily")
 def api_feishu_push_daily() -> Dict[str, Any]:
-    rows = list_matches_with_predictions(status="SCHEDULED", limit=10)
+    rows = list_matches_with_predictions(status="SCHEDULED", limit=60)
     bundle = []
     for r in rows:
         if r.get("prediction_id"):
@@ -406,9 +406,9 @@ def api_feishu_push_match(match_id: str) -> Dict[str, Any]:
 
 @app.post("/api/feishu/push-review")
 def api_feishu_push_review() -> Dict[str, Any]:
-    reviews = list_reviews(limit=20)
+    reviews = list_reviews(limit=2000)
     if not reviews:
         return {"ok": False, "error": "暂无赛后复盘记录"}
     summary = summarize_review_performance(reviews)
-    card = build_review_report_card(summary, reviews)
+    card = build_review_report_card(summary, reviews[:20])
     return send_feishu_card(card)

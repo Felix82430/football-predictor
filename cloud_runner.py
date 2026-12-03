@@ -26,6 +26,7 @@ from database import (
     list_reviews,
     mark_auto_pushed,
     mark_feishu_pushed,
+    prune_redundant_predictions,
     upsert_match,
 )
 from engine.predictor import ENGINE_CACHE, predict_match
@@ -88,9 +89,9 @@ def run_daily_brief(slot_tag: str, label: str, force: bool = False) -> Dict[str,
     if not force and has_auto_pushed(push_key):
         return {"ok": True, "skipped": True, "reason": f"今日 {label} 已推送过"}
 
-    sync_res = sync_quick(days_back=1, days_ahead=3)
+    sync_res = sync_quick(days_back=1, days_ahead=5)
     now_utc = datetime.now(timezone.utc)
-    rows = list_matches_with_predictions(status="SCHEDULED", limit=60)
+    rows = list_matches_with_predictions(status="SCHEDULED", limit=150)
 
     # 筛选未来 28 小时内开球的五大联赛/欧冠比赛；若遇休赛日无比赛，自动顺延看 54 小时预告（绝不静默失联！）
     target_rows = []
@@ -165,9 +166,9 @@ def run_daily_brief(slot_tag: str, label: str, force: bool = False) -> Dict[str,
 
 def run_prematch_1h(force: bool = False) -> Dict[str, Any]:
     """检查未来 15 ~ 115 分钟内开打的比赛，容错 GitHub Actions 队列延迟，精准触发赛前约 1 小时临场更新与锁盘"""
-    sync_res = sync_quick(days_back=0, days_ahead=1)
+    sync_res = sync_quick(days_back=0, days_ahead=2)
     now_utc = datetime.now(timezone.utc)
-    rows = list_matches_with_predictions(status="SCHEDULED", limit=50)
+    rows = list_matches_with_predictions(status="SCHEDULED", limit=150)
 
     due = []
     for r in rows:
@@ -231,18 +232,19 @@ def run_daily_review(force: bool = False) -> Dict[str, Any]:
     if not force and has_auto_pushed(push_key):
         return {"ok": True, "skipped": True, "reason": "今日赛后复盘已推送"}
 
-    sync_res = sync_quick(days_back=3, days_ahead=1)
+    sync_res = sync_quick(days_back=3, days_ahead=5)
     newly = review_finished_matches()
     if not newly:
         mark_auto_pushed(push_key, "DAILY_REVIEW", "昨日无已预测完场比赛")
         return {"ok": True, "newly_reviewed": 0, "sync": sync_res}
 
-    all_reviews = list_reviews(limit=20)
+    all_reviews = list_reviews(limit=5000)
     summary = summarize_review_performance(all_reviews)
     res = send_feishu_card(build_review_report_card(summary, newly))
     if res.get("ok"):
         mark_auto_pushed(push_key, "DAILY_REVIEW", f"复盘 {len(newly)} 场")
-    return {"ok": res.get("ok"), "newly_reviewed": len(newly), "summary": summary, "feishu": res}
+    pruned = prune_redundant_predictions(keep_days=7)
+    return {"ok": res.get("ok"), "newly_reviewed": len(newly), "pruned_old_drafts": pruned, "summary": summary, "feishu": res}
 
 
 def run_auto() -> Dict[str, Any]:
@@ -265,8 +267,12 @@ def run_auto() -> Dict[str, Any]:
     return results
 
 
-def ensure_upcoming_predicted_for_web(limit: int = 20) -> int:
-    """确保未来 48 小时内的所有未开赛五大联赛/欧冠在手机云端网页里都有最新预测，不等定时通知也能看"""
+def ensure_upcoming_predicted_for_web(limit: int = 120, max_per_run: int = 15) -> int:
+    """
+    确保未来 72 小时内的未开赛五大联赛/欧冠在手机云端网页里都有最新预测。
+    单次最多补齐 max_per_run 场（防周末 35+ 场同时拉外网超时），且距离开球 >18 小时的远期场次
+    跳过无意义的实时首发接口，速度提升 5~8 倍；每次定时巡检自动接力补全。
+    """
     now_utc = datetime.now(timezone.utc)
     rows = list_matches_with_predictions(status="SCHEDULED", limit=limit)
     missing = []
@@ -275,16 +281,19 @@ def ensure_upcoming_predicted_for_web(limit: int = 20) -> int:
             continue
         try:
             kdt = datetime.fromisoformat(r["kickoff_utc"].replace("Z", "+00:00"))
-            if 0.0 <= (kdt - now_utc).total_seconds() / 3600.0 <= 60.0:
-                missing.append(r)
+            hrs = (kdt - now_utc).total_seconds() / 3600.0
+            if 0.0 <= hrs <= 72.0:
+                missing.append((hrs, r))
         except Exception:
             continue
     if not missing:
         return 0
+    missing.sort(key=lambda t: t[0])
+    batch = missing[:max_per_run]
     ENGINE_CACHE.ensure_loaded()
-    for r in missing:
-        predict_match(r, ai_intel_items=None, stage="PREMATCH", lock=False, fetch_live_summary=True)
-    return len(missing)
+    for hrs, r in batch:
+        predict_match(r, ai_intel_items=None, stage="PREMATCH", lock=False, fetch_live_summary=(hrs <= 18.0))
+    return len(batch)
 
 
 def main() -> None:

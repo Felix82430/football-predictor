@@ -467,10 +467,21 @@ def list_matches_with_predictions(
     if status and status != "ALL":
         if status == "STARTED":
             sql += " AND m.status IN ('LIVE', 'FINISHED')"
+        elif status == "SCHEDULED":
+            sql += " AND m.status = 'SCHEDULED' AND m.kickoff_utc >= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-6 hours')"
         else:
             sql += " AND m.status = ?"
             params.append(status)
-    sql += " ORDER BY m.kickoff_utc ASC LIMIT ?"
+    if status == "SCHEDULED":
+        sql += " ORDER BY m.kickoff_utc ASC LIMIT ?"
+    elif status in ("FINISHED", "STARTED"):
+        sql += " ORDER BY m.kickoff_utc DESC LIMIT ?"
+    else:
+        sql += (
+            " ORDER BY CASE WHEN m.status = 'LIVE' OR (m.status = 'SCHEDULED' AND m.kickoff_utc >= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-6 hours')) THEN 0 ELSE 1 END ASC,"
+            " CASE WHEN m.status = 'LIVE' OR m.status = 'SCHEDULED' THEN m.kickoff_utc END ASC,"
+            " m.kickoff_utc DESC LIMIT ?"
+        )
     params.append(limit)
     with get_conn() as conn:
         rows = conn.execute(sql, params).fetchall()
@@ -560,7 +571,7 @@ def add_tuning_lesson(category: str, lesson: str, suggested_action: str) -> int:
         return cur.lastrowid
 
 
-def list_reviews(limit: int = 100) -> List[Dict[str, Any]]:
+def list_reviews(limit: int = 5000) -> List[Dict[str, Any]]:
     with get_conn() as conn:
         rows = conn.execute(
             """
@@ -658,3 +669,27 @@ def list_parlay_snapshots() -> Dict[str, List[Dict[str, Any]]]:
             d["legs"] = []
         out.setdefault(d["match_day"], []).append(d)
     return out
+
+
+def prune_redundant_predictions(keep_days: int = 7) -> int:
+    """
+    自动瘦身：仅清理已完场超过 keep_days 天的比赛中，非锁定(is_locked=0)、非最新、
+    且未被 post_match_reviews 引用的中间过程旧预测草稿，防止数据库长期膨胀触碰 GitHub 100MB 限制。
+    所有赛果、赔率、锁盘预测、复盘与配串记录 100% 永久保留。
+    """
+    with get_conn() as conn:
+        cur = conn.execute(
+            """
+            DELETE FROM predictions
+            WHERE is_locked = 0
+              AND match_id IN (
+                  SELECT match_id FROM matches
+                  WHERE status = 'FINISHED'
+                    AND kickoff_utc < strftime('%Y-%m-%dT%H:%M:%SZ', 'now', ?)
+              )
+              AND id NOT IN (SELECT prediction_id FROM post_match_reviews WHERE prediction_id IS NOT NULL)
+              AND id NOT IN (SELECT MAX(id) FROM predictions GROUP BY match_id)
+            """,
+            (f"-{int(keep_days)} days",),
+        )
+        return int(cur.rowcount or 0)

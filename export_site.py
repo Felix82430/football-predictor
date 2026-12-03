@@ -153,22 +153,47 @@ def export_static_site() -> Dict[str, Any]:
     DOCS_DIR.mkdir(parents=True, exist_ok=True)
 
     with get_conn() as conn:
-        upcoming = conn.execute("SELECT COUNT(*) FROM matches WHERE status='SCHEDULED'").fetchone()[0]
+        upcoming = conn.execute(
+            "SELECT COUNT(*) FROM matches WHERE status='SCHEDULED' AND kickoff_utc >= strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-6 hours')"
+        ).fetchone()[0]
         locked = conn.execute("SELECT COUNT(DISTINCT match_id) FROM predictions WHERE is_locked=1").fetchone()[0]
         snaps = conn.execute("SELECT COUNT(*) FROM odds_snapshots").fetchone()[0]
 
-    # 导出全部近期赛程（未开赛 + 近期已完场）及完整单场详情
-    raw_matches = list_matches_with_predictions(league_code="ALL", status="ALL", limit=120)
+    # 导出全部进行中 + 全部未开赛赛程 + 最近 50 场已完场（彻底杜绝历史完场超过 120 场后把后续未开赛挤没！）
+    live_rows = list_matches_with_predictions(league_code="ALL", status="LIVE", limit=50)
+    sched_rows = list_matches_with_predictions(league_code="ALL", status="SCHEDULED", limit=200)
+    fin_rows = list_matches_with_predictions(league_code="ALL", status="FINISHED", limit=50)
+    seen_ids = set()
+    raw_matches = []
+    for m in live_rows + sched_rows + fin_rows:
+        mid = m["match_id"]
+        if mid not in seen_ids:
+            seen_ids.add(mid)
+            raw_matches.append(m)
+
+    now_utc = datetime.now(timezone.utc)
     matches_out = []
     for m in raw_matches:
         mid = m["match_id"]
         pred = get_latest_prediction(mid)
         odds_hist = get_odds_history(mid)
 
+        # 对已完场超过 2 天的历史场次精简前端不需展示的重型赛前字段（如 5x5 矩阵/长文），确保 data.json 长期轻巧秒开
+        is_old_finished = False
+        if m.get("status") == "FINISHED":
+            try:
+                kdt = datetime.fromisoformat(str(m["kickoff_utc"]).replace("Z", "+00:00"))
+                is_old_finished = (now_utc - kdt).total_seconds() > 48 * 3600
+            except Exception:
+                pass
+
         pred_clean = None
         conf = None
         if pred:
             conf = compute_confidence_score(pred)
+            lot_obj = _parse_json_safe(pred.get("lottery_json"), {})
+            if is_old_finished and isinstance(lot_obj, dict):
+                lot_obj = {k: v for k, v in lot_obj.items() if k != "heatmap_5x5"}
             pred_clean = {
                 "id": pred["id"],
                 "stage": pred["stage"],
@@ -196,17 +221,18 @@ def export_static_site() -> Dict[str, Any]:
                 "odds_trend_note": pred.get("odds_trend_note"),
                 "home_intel_delta": pred.get("home_intel_delta", 0.0),
                 "away_intel_delta": pred.get("away_intel_delta", 0.0),
-                "intel_items": _parse_json_safe(pred.get("intel_items_json"), []),
-                "weather": _parse_json_safe(pred.get("weather_json"), {}),
-                "referee": _parse_json_safe(pred.get("referee_json"), {}),
-                "fatigue": _parse_json_safe(pred.get("fatigue_json"), {}),
-                "lottery": _parse_json_safe(pred.get("lottery_json"), {}),
-                "value_ev": _parse_json_safe(pred.get("value_ev_json"), {}),
-                "news_injuries": _parse_json_safe(pred.get("news_injuries_json"), {}),
-                "media_article": pred.get("media_article") or "",
+                "intel_items": [] if is_old_finished else _parse_json_safe(pred.get("intel_items_json"), []),
+                "weather": {} if is_old_finished else _parse_json_safe(pred.get("weather_json"), {}),
+                "referee": {} if is_old_finished else _parse_json_safe(pred.get("referee_json"), {}),
+                "fatigue": {} if is_old_finished else _parse_json_safe(pred.get("fatigue_json"), {}),
+                "lottery": lot_obj,
+                "value_ev": {} if is_old_finished else _parse_json_safe(pred.get("value_ev_json"), {}),
+                "news_injuries": {} if is_old_finished else _parse_json_safe(pred.get("news_injuries_json"), {}),
+                "media_article": "" if is_old_finished else (pred.get("media_article") or ""),
                 "confidence": conf,
             }
 
+        trimmed_odds = (odds_hist[:1] + odds_hist[-2:]) if (is_old_finished and len(odds_hist) > 3) else odds_hist[-15:]
         matches_out.append(
             {
                 "match_id": mid,
@@ -232,7 +258,7 @@ def export_static_site() -> Dict[str, Any]:
                         "draw_implied": o["draw_implied"],
                         "away_implied": o["away_implied"],
                     }
-                    for o in odds_hist[-15:]
+                    for o in trimmed_odds
                 ],
             }
         )
@@ -240,9 +266,10 @@ def export_static_site() -> Dict[str, Any]:
     # v2.3 赛前自动锁死今日/明日推荐配串快照（只含硬核3选1单选，一旦锁死绝不事后修改）
     _lock_upcoming_parlays(matches_out)
 
-    reviews = list_reviews(limit=100)
+    reviews = list_reviews(limit=5000)
     for r in reviews:
         r["top3_scores"] = _parse_json_safe(r.get("top3_scores_json"), [])
+        r.pop("top3_scores_json", None)
     review_summary = summarize_review_performance(reviews)
     lessons = list_tuning_lessons(limit=40)
 

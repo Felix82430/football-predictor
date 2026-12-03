@@ -137,7 +137,7 @@ class AutoPushScheduler:
             self._sync_quick(days_back=1, days_ahead=2)
             ENGINE_CACHE.ensure_loaded()
             now_utc = datetime.now(timezone.utc)
-            rows = list_matches_with_predictions(status="SCHEDULED", limit=50)
+            rows = list_matches_with_predictions(status="SCHEDULED", limit=150)
 
             bundle: List[Dict[str, Any]] = []
             for r in rows:
@@ -185,7 +185,7 @@ class AutoPushScheduler:
             return
 
         now_utc = datetime.now(timezone.utc)
-        rows = list_matches_with_predictions(status="SCHEDULED", limit=40)
+        rows = list_matches_with_predictions(status="SCHEDULED", limit=150)
         due_matches = []
         for r in rows:
             push_key = f"prematch_1h_{r['match_id']}"
@@ -255,10 +255,10 @@ class AutoPushScheduler:
         if has_auto_pushed(day_key):
             return
 
-        self._sync_quick(days_back=3, days_ahead=1)
+        self._sync_quick(days_back=3, days_ahead=5)
         newly = review_finished_matches()
         if newly:
-            all_reviews = list_reviews(limit=20)
+            all_reviews = list_reviews(limit=5000)
             summary = summarize_review_performance(all_reviews)
             res = send_feishu_card(build_review_report_card(summary, newly))
             if res.get("ok"):

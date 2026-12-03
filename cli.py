@@ -138,7 +138,7 @@ def cmd_review(args: argparse.Namespace) -> None:
     if args.notes_file:
         custom_notes = json.loads(Path(args.notes_file).read_text(encoding="utf-8"))
     reviewed = review_finished_matches(custom_notes=custom_notes)
-    all_reviews = list_reviews(limit=100)
+    all_reviews = list_reviews(limit=5000)
     summary = summarize_review_performance(all_reviews)
     print(json.dumps({"ok": True, "newly_reviewed": len(reviewed), "summary": summary, "recent": reviewed[:15]}, ensure_ascii=False, indent=2))
 
@@ -146,7 +146,7 @@ def cmd_review(args: argparse.Namespace) -> None:
 def cmd_push_feishu(args: argparse.Namespace) -> None:
     init_db()
     if args.mode == "daily":
-        rows = list_matches_with_predictions(status="SCHEDULED", limit=10)
+        rows = list_matches_with_predictions(status="SCHEDULED", limit=60)
         bundle = []
         for r in rows:
             pred = get_latest_prediction(r["match_id"])
@@ -170,9 +170,9 @@ def cmd_push_feishu(args: argparse.Namespace) -> None:
             mark_feishu_pushed(detail["prediction"]["id"])
         print(json.dumps(res, ensure_ascii=False, indent=2))
     elif args.mode == "review":
-        reviews = list_reviews(limit=20)
+        reviews = list_reviews(limit=5000)
         summary = summarize_review_performance(reviews)
-        res = send_feishu_card(build_review_report_card(summary, reviews))
+        res = send_feishu_card(build_review_report_card(summary, reviews[:20]))
         print(json.dumps(res, ensure_ascii=False, indent=2))
 
 
