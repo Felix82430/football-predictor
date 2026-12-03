@@ -36,6 +36,7 @@ on:
 
 permissions:
   contents: write
+  models: read
 
 jobs:
   run-football-bot:
@@ -58,6 +59,7 @@ jobs:
         env:
           FEISHU_WEBHOOK: ${{ secrets.FEISHU_WEBHOOK }}
           FEISHU_SECRET: ${{ secrets.FEISHU_SECRET }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TASK="${{ github.event.inputs.task || 'auto' }}"
           FORCE_FLAG=""
@@ -72,6 +74,7 @@ jobs:
           git config user.name "football-predictor-bot"
           git config user.email "bot@users.noreply.github.com"
           git add data/football_predictor.db docs/
+          if [ -f data/gpt_intel_cache.json ]; then git add data/gpt_intel_cache.json; fi
           if ! git diff --cached --quiet; then
             git commit -m "chore: 自动更新赛程盘口、复盘与手机云端网页 [skip ci]"
             git push

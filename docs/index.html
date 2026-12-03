@@ -1012,6 +1012,19 @@
       const ev = p.value_ev || {};
       const ni = p.news_injuries || {};
       const l5 = ni.last_five || {};
+      const gi = m.gpt_intel || null;
+      const giBadge = gi ? (gi.risk_level === 'HIGH' ? `<span class="pill" style="border-color:rgba(239,68,68,.55);color:#f87171;font-weight:700;">高危预警</span>` : (gi.risk_level === 'LOW' ? `<span class="tag-val">低风险</span>` : `<span class="tag-upset">中风险留意</span>`)) : '';
+      const giHtml = gi ? `
+        <div class="box" style="border-color:rgba(56,189,248,.48);background:linear-gradient(135deg,rgba(14,165,233,.09),rgba(15,23,42,.95));">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:6px;">
+            <h4 style="margin:0;color:#7dd3fc;">🤖 GPT 情报风控官（只读参考 · 封冻期不动底盘）</h4>
+            ${giBadge}
+          </div>
+          <div style="font-size:13px;font-weight:800;color:#fff;margin-bottom:6px;">${gi.headline || ''}</div>
+          ${(gi.watch_points||[]).length ? `<div style="font-size:12px;color:#cbd5e1;margin-bottom:6px;">${gi.watch_points.map(x=>`<div>• ${x}</div>`).join('')}</div>` : ''}
+          ${gi.cold_water ? `<div style="font-size:12px;padding:7px 9px;border-radius:8px;background:rgba(239,68,68,.12);border:1px solid rgba(239,68,68,.38);color:#fca5a5;"><strong>🧊 翻车暗雷提醒：</strong>${gi.cold_water}</div>` : ''}
+          <div style="font-size:10px;color:var(--muted);margin-top:5px;">引擎通道：${gi.provider || 'GPT'} · 更新于 ${(gi.updated_at||'').slice(0,16).replace('T',' ')} UTC</div>
+        </div>` : '';
 
       sheet.innerHTML = `
         <div class="sheet-head">
@@ -1031,6 +1044,7 @@
           </div>
           <div style="font-size:12px;color:var(--accent);">${p.traffic_note || ''}</div>
         </div>
+        ${giHtml}
 
         <div class="box">
           <h4>🎫 常见体彩玩法概率 & 赔率性价比（硬核单选，不写双选和稀泥）</h4>

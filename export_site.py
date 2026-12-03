@@ -25,6 +25,7 @@ from database import (
 )
 from engine.predictor import compute_confidence_score
 from engine.review_engine import summarize_review_performance
+from engine.gpt_intel_officer import refresh_football_gpt_intel
 
 DOCS_DIR = BASE_DIR / "docs"
 BJT = timezone(timedelta(hours=8))
@@ -265,6 +266,14 @@ def export_static_site() -> Dict[str, Any]:
 
     # v2.3 赛前自动锁死今日/明日推荐配串快照（只含硬核3选1单选，一旦锁死绝不事后修改）
     _lock_upcoming_parlays(matches_out)
+
+    # 双线受控 GPT 只读情报风控官（严守 14 天封冻期：只读展示，绝不改任何预测概率与配串！）
+    try:
+        gpt_cache = refresh_football_gpt_intel(matches_out, max_matches=8)
+    except Exception:
+        gpt_cache = {}
+    for m in matches_out:
+        m["gpt_intel"] = gpt_cache.get(m["match_id"])
 
     reviews = list_reviews(limit=5000)
     for r in reviews:
@@ -1318,6 +1327,19 @@ MOBILE_HTML = r"""<!DOCTYPE html>
       const ev = p.value_ev || {};
       const ni = p.news_injuries || {};
       const l5 = ni.last_five || {};
+      const gi = m.gpt_intel || null;
+      const giBadge = gi ? (gi.risk_level === 'HIGH' ? `<span class="pill" style="border-color:rgba(239,68,68,.55);color:#f87171;font-weight:700;">高危预警</span>` : (gi.risk_level === 'LOW' ? `<span class="tag-val">低风险</span>` : `<span class="tag-upset">中风险留意</span>`)) : '';
+      const giHtml = gi ? `
+        <div class="box" style="border-color:rgba(56,189,248,.48);background:linear-gradient(135deg,rgba(14,165,233,.09),rgba(15,23,42,.95));">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:6px;">
+            <h4 style="margin:0;color:#7dd3fc;">🤖 GPT 情报风控官（只读参考 · 封冻期不动底盘）</h4>
+            ${giBadge}
+          </div>
+          <div style="font-size:13px;font-weight:800;color:#fff;margin-bottom:6px;">${gi.headline || ''}</div>
+          ${(gi.watch_points||[]).length ? `<div style="font-size:12px;color:#cbd5e1;margin-bottom:6px;">${gi.watch_points.map(x=>`<div>• ${x}</div>`).join('')}</div>` : ''}
+          ${gi.cold_water ? `<div style="font-size:12px;padding:7px 9px;border-radius:8px;background:rgba(239,68,68,.12);border:1px solid rgba(239,68,68,.38);color:#fca5a5;"><strong>🧊 翻车暗雷提醒：</strong>${gi.cold_water}</div>` : ''}
+          <div style="font-size:10px;color:var(--muted);margin-top:5px;">引擎通道：${gi.provider || 'GPT'} · 更新于 ${(gi.updated_at||'').slice(0,16).replace('T',' ')} UTC</div>
+        </div>` : '';
 
       sheet.innerHTML = `
         <div class="sheet-head">
@@ -1337,6 +1359,7 @@ MOBILE_HTML = r"""<!DOCTYPE html>
           </div>
           <div style="font-size:12px;color:var(--accent);">${p.traffic_note || ''}</div>
         </div>
+        ${giHtml}
 
         <div class="box">
           <h4>🎫 常见体彩玩法概率 & 赔率性价比（硬核单选，不写双选和稀泥）</h4>
