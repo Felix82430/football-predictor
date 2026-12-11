@@ -11,7 +11,14 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict
 
-from config import BASE_DIR
+from config import (
+    AUDIT_END_DATE,
+    AUDIT_START_DATE,
+    BASE_DIR,
+    CBA_SITE_URL,
+    MODEL_VERSION,
+    NBA_SITE_URL,
+)
 from database import (
     get_conn,
     get_latest_backtest,
@@ -290,6 +297,8 @@ def export_static_site() -> Dict[str, Any]:
     updated_bjt = datetime.now(BJT).strftime("%Y-%m-%d %H:%M")
     payload = {
         "updated_bjt": updated_bjt,
+        "model_version": MODEL_VERSION,
+        "audit_window": f"{AUDIT_START_DATE} ~ {AUDIT_END_DATE}",
         "overview": {
             "upcoming_matches": upcoming,
             "locked_predictions": locked,
@@ -566,8 +575,9 @@ MOBILE_HTML = r"""<!DOCTYPE html>
   <header>
     <div class="head-top">
       <div class="brand">
-        <span>⚽ 足球量化情报官</span>
+        <span>⚽ 足球量化情报官 <span class="upd-tag" style="background:rgba(34,197,94,.16);color:#4ade80;border-color:rgba(34,197,94,.4);">v3.0</span></span>
         <a class="upd-btn" style="background:linear-gradient(135deg,#ea580c,#f97316);border-color:#fb923c;text-decoration:none;" href="https://felix82430.github.io/nba-predictor/" title="一键切换到 NBA 篮球量化频道">🏀 切NBA版</a>
+        <a class="upd-btn" style="background:linear-gradient(135deg,#991b1b,#dc2626);border-color:#f87171;text-decoration:none;" href="https://felix82430.github.io/cba-predictor/" title="一键切换到 CBA 篮球量化频道">🐉 切CBA版</a>
         <span class="upd-tag" id="updTime">加载中...</span>
         <button class="upd-btn" id="btnManualUpd" onclick="manualUpdateNow(this)" title="点击立即刷新最新数据或唤醒云端重新抓盘">🔄 立即更新</button>
       </div>
@@ -591,8 +601,8 @@ MOBILE_HTML = r"""<!DOCTYPE html>
     <!-- Tab 1: 赛程预测 -->
     <div id="tab-matches" class="section active">
       <div class="legend">
-        <div>🟢绿灯=模型和全球赔率看法一致(优先看) &nbsp;|&nbsp; 🟡黄灯=存在分歧或临场轮换(等首发/轻注或观望) &nbsp;|&nbsp; 🔴红灯=反向砸盘或分歧太大(跳过) · <strong>全部硬核3选1(主胜/平局/客胜)，绝不写“不输”和稀泥</strong></div>
-        <div style="margin-top:4px;color:#94a3b8;">📖 <strong>小白词典：</strong>xG=预计进球数 · EV=赔率划不划算(正EV=赔率给高了) · ROI=每场均注100元回报率 · Top3=最可能踢出的前3个比分 · CLV=临场赔率涨跌</div>
+        <div>🟢绿灯=裸模型与全球赔率同向共识且优势明确(可执行精选) &nbsp;|&nbsp; 🟡黄灯=实力焦灼或轻度分歧(优先看2选1双选/大2.5球或观望) &nbsp;|&nbsp; 🔴红灯=打架/泥潭/逆向砸盘(坚决跳过) · <strong>v3.0 全覆盖市场贝叶斯锚定 + 精选风控，不再强买垃圾局</strong></div>
+        <div style="margin-top:4px;color:#94a3b8;">📖 <strong>小白词典：</strong>xG=预计进球数 · 市场锚定=按权重融合全球盘口防跨联赛盲区 · 2选1(1X/X2)=主不败或客不败 · 大2.5精选=总球≥3球黄金池 · Top3=最可能前3比分</div>
       </div>
       <div class="filter-bar">
         <div class="status-seg" id="statusSeg">
@@ -606,12 +616,14 @@ MOBILE_HTML = r"""<!DOCTYPE html>
         </select>
       </div>
       <div class="pool-bar" id="poolBar">
-        <button class="pool-btn active" data-pool="ALL" onclick="setPool('ALL', this)">🔥 全部策略 <span id="pAll"></span></button>
-        <button class="pool-btn banker" data-pool="BANKER" onclick="setPool('BANKER', this)">🛡️ 真稳胆池(绿灯≥75分·深盘≤1.55) <span id="pBanker"></span></button>
-        <button class="pool-btn val" data-pool="VALUE" onclick="setPool('VALUE', this)">💎 稳健价值池(绿灯+正EV/中赔) <span id="pVal"></span></button>
-        <button class="pool-btn upset" data-pool="UPSET" onclick="setPool('UPSET', this)">⚡ 搏冷单挑池(高赔轻注·禁进稳胆串) <span id="pUpset"></span></button>
-        <button class="pool-btn" data-pool="BODAN" onclick="setPool('BODAN', this)">🎯 波胆精选(低球密集局) <span id="pBodan"></span></button>
-        <button class="pool-btn risk" data-pool="RISK" onclick="setPool('RISK', this)">⚠️ 高危避坑池 <span id="pRisk"></span></button>
+        <button class="pool-btn active" data-pool="ALL" onclick="setPool('ALL', this)">🔥 全部赛程 <span id="pAll"></span></button>
+        <button class="pool-btn val" data-pool="EXEC" onclick="setPool('EXEC', this)">🎯 可执行精选(绿灯≥60分) <span id="pExec"></span></button>
+        <button class="pool-btn banker" data-pool="BANKER" onclick="setPool('BANKER', this)">🛡️ 真稳胆池(深盘≤1.55) <span id="pBanker"></span></button>
+        <button class="pool-btn" data-pool="OU25" onclick="setPool('OU25', this)">⚽ 大2.5球精选(≥58%) <span id="pOu25"></span></button>
+        <button class="pool-btn val" data-pool="VALUE" onclick="setPool('VALUE', this)">💎 价值中赔池 <span id="pVal"></span></button>
+        <button class="pool-btn upset" data-pool="UPSET" onclick="setPool('UPSET', this)">⚡ 搏冷单挑池(轻注) <span id="pUpset"></span></button>
+        <button class="pool-btn" data-pool="BODAN" onclick="setPool('BODAN', this)">🎰 波胆精选 <span id="pBodan"></span></button>
+        <button class="pool-btn risk" data-pool="RISK" onclick="setPool('RISK', this)">⚠️ 高危跳过池 <span id="pRisk"></span></button>
       </div>
       <div class="parlay-wrap" id="parlayWrap">
         <div class="parlay-head">
@@ -669,7 +681,7 @@ MOBILE_HTML = r"""<!DOCTYPE html>
           <div>• <strong>每日 08:17 / 10:17</strong>：双保险核对昨晚完场比分并推送《每日赛后复盘报告》</div>
           <div>• <strong>每日 11:47 / 12:47</strong>：双保险推送《午间焦点赛前初判简报》</div>
           <div>• <strong>每日 19:17 / 20:17 / 21:17</strong>：三重保险推送《晚间盘口更新简报》（休赛日也会推未来48小时预告）</div>
-          <div>• <strong>每日 22:17 ~ 次日 03:17（+02:47欧冠加餐）</strong>：赛前约 1 小时临场终审巡检，检测 3+ 主力轮换并锁盘推飞书</div>
+          <div>• <strong>每日 22:17 ~ 次日 03:17（+02:47欧冠加餐）</strong>：v3.0 升级为<strong>赛前 5 小时提前锁单 + 最后 90 分钟强制兜底锁单</strong>，彻底防云端队列断档漏锁盘</div>
         </div>
       </div>
       <div class="box">
@@ -764,7 +776,7 @@ MOBILE_HTML = r"""<!DOCTYPE html>
 
     function getMatchPoolFlags(m) {
       const p = m.prediction;
-      if (!p || !p.confidence) return { isValue: false, isBanker: false, isUpset: false, isBodan: false, isRisk: false, isMidHomeTrap: false, recOdds: null, top3Sum: 0 };
+      if (!p || !p.confidence) return { isExec: false, isOu25: false, isValue: false, isBanker: false, isUpset: false, isBodan: false, isRisk: false, isMidHomeTrap: false, recOdds: null, top3Sum: 0 };
       const sc = p.confidence.score || 0;
       const recOdds = getMatchOddsForRec(m);
       const hasEv = !!(p.value_ev && p.value_ev.best_value);
@@ -772,16 +784,20 @@ MOBILE_HTML = r"""<!DOCTYPE html>
       const totXg = (p.final_home_xg || 0) + (p.final_away_xg || 0);
       const tNote = p.traffic_note || '';
       const isReverseCrash = tNote.includes('逆向砸盘');
-      const isConflict = tNote.includes('看法') && tNote.includes('打架');
-      // v2.2 严控真稳胆池（绿灯 + ≥75分 + 实时赔率≤1.55），杜绝浅中盘假稳胆
-      const isBanker = p.traffic_light === 'GREEN' && sc >= 75 && (!recOdds || recOdds <= 1.55);
-      const isValue = p.traffic_light === 'GREEN' && sc >= 55 && ((recOdds && recOdds >= 1.75) || hasEv);
-      // v2.2 独立搏冷/高赔单挑池（只适合轻注单挑，严禁进稳胆串）
-      const isUpset = !isReverseCrash && (!!p.confidence.is_upset_value || (recOdds && recOdds >= 2.15 && (hasEv || isConflict)));
+      const isConflict = tNote.includes('打架');
+      const isExec = (p.confidence.is_executable !== undefined)
+        ? !!p.confidence.is_executable
+        : (p.traffic_light === 'GREEN' && sc >= 60 && !isReverseCrash);
+      const isOu25 = (p.confidence.is_ou25_featured !== undefined)
+        ? !!p.confidence.is_ou25_featured
+        : ((p.over_25_prob || 0) >= 0.58 && !isReverseCrash);
+      const isBanker = isExec && sc >= 72 && (!recOdds || recOdds <= 1.55);
+      const isValue = isExec && ((recOdds && recOdds >= 1.65) || hasEv);
+      const isUpset = !isReverseCrash && (!!p.confidence.is_upset_value || (recOdds && recOdds >= 2.20 && hasEv));
       const isBodan = totXg > 0 && totXg <= 3.05 && top3Sum >= 0.28 && p.traffic_light !== 'RED';
-      const isRisk = isReverseCrash || (p.traffic_light === 'RED' && !isUpset) || (p.odds_trend_note || '').includes('异常变盘');
+      const isRisk = isReverseCrash || p.traffic_light === 'RED' || (p.odds_trend_note || '').includes('异常变盘');
       const isMidHomeTrap = !!p.confidence.is_mid_home_trap;
-      return { isValue, isBanker, isUpset, isBodan, isRisk, isMidHomeTrap, recOdds, top3Sum };
+      return { isExec, isOu25, isValue, isBanker, isUpset, isBodan, isRisk, isMidHomeTrap, recOdds, top3Sum };
     }
 
     function showToast(msg, ms = 4200) {
@@ -1189,10 +1205,12 @@ MOBILE_HTML = r"""<!DOCTYPE html>
         (curStatus === 'ALL' || (curStatus === 'STARTED' ? m.status !== 'SCHEDULED' : m.status === curStatus))
       );
 
-      // 实时刷新六大策略池计数（v2.2 新增独立搏冷单挑池）
-      let nVal = 0, nBanker = 0, nUpset = 0, nBodan = 0, nRisk = 0;
+      // 实时刷新策略池计数（v3.0 新增可执行精选池 + 大2.5球精选池）
+      let nExec = 0, nOu25 = 0, nVal = 0, nBanker = 0, nUpset = 0, nBodan = 0, nRisk = 0;
       baseList.forEach(m => {
         const f = getMatchPoolFlags(m);
+        if (f.isExec) nExec++;
+        if (f.isOu25) nOu25++;
         if (f.isValue) nVal++;
         if (f.isBanker) nBanker++;
         if (f.isUpset) nUpset++;
@@ -1200,6 +1218,8 @@ MOBILE_HTML = r"""<!DOCTYPE html>
         if (f.isRisk) nRisk++;
       });
       document.getElementById('pAll').textContent = `(${baseList.length})`;
+      if (document.getElementById('pExec')) document.getElementById('pExec').textContent = `(${nExec})`;
+      if (document.getElementById('pOu25')) document.getElementById('pOu25').textContent = `(${nOu25})`;
       document.getElementById('pVal').textContent = `(${nVal})`;
       document.getElementById('pBanker').textContent = `(${nBanker})`;
       if (document.getElementById('pUpset')) document.getElementById('pUpset').textContent = `(${nUpset})`;
@@ -1209,6 +1229,8 @@ MOBILE_HTML = r"""<!DOCTYPE html>
       let list = baseList.filter(m => {
         if (curPool === 'ALL') return true;
         const f = getMatchPoolFlags(m);
+        if (curPool === 'EXEC') return f.isExec;
+        if (curPool === 'OU25') return f.isOu25;
         if (curPool === 'VALUE') return f.isValue;
         if (curPool === 'BANKER') return f.isBanker;
         if (curPool === 'UPSET') return f.isUpset;
@@ -1248,7 +1270,7 @@ MOBILE_HTML = r"""<!DOCTYPE html>
           <div class="card card-lg-${m.league_code}" onclick="openSheet('${m.match_id}')">
             ${c ? `
               <div class="rank-bar">
-                <span><strong style="color:#38bdf8;">${sort==='confidence'?'No.'+(idx+1)+' ':''}${c.stars}</strong> 把握度 <strong>${c.score.toFixed(0)}分</strong> ${flags.isBanker ? '<span class="tag-banker">🛡️真稳胆</span>' : ''} ${flags.isValue ? '<span class="tag-val">💎价值单挑</span>' : ''} ${flags.isUpset ? '<span class="tag-upset">⚡搏冷单挑(轻注)</span>' : ''} ${flags.isMidHomeTrap ? '<span class="tag-inj">⚠️主胜防平</span>' : ''}</span>
+                <span><strong style="color:#38bdf8;">${sort==='confidence'?'No.'+(idx+1)+' ':''}${c.stars}</strong> 把握度 <strong>${c.score.toFixed(0)}分</strong> ${flags.isBanker ? '<span class="tag-banker">🛡️真稳胆</span>' : (flags.isExec ? '<span class="tag-val">🎯可执行精选</span>' : '<span class="pill" style="color:#94a3b8;">👀观望/2选1</span>')} ${flags.isOu25 ? '<span class="tag-val" style="border-color:#f59e0b;color:#fde047;">🔥大2.5精选</span>' : ''} ${flags.isMidHomeTrap ? '<span class="tag-inj">⚠️主胜防平</span>' : ''}</span>
                 <span style="color:var(--muted);font-size:11px;">${c.tier}</span>
               </div>` : ''}
             <div class="mc-meta">
@@ -1279,10 +1301,11 @@ MOBILE_HTML = r"""<!DOCTYPE html>
               </div>
               <div class="pill-row">
                 <span class="pill">预计进球(xG) ${p.final_home_xg.toFixed(2)}:${p.final_away_xg.toFixed(2)}</span>
-                <span class="pill">大2.5球 ${((p.over_25_prob||0)*100).toFixed(0)}%</span>
-                ${lot.recommended_handicap ? `<span class="pill" style="border-color:#38bdf8;color:#7dd3fc;">🎯 让球单选：<strong>${lot.recommended_handicap.label}</strong> ${(lot.recommended_handicap.prob*100).toFixed(0)}%</span>` : ''}
-                ${p.recommended_outcome === 'D' ? `<span class="tag-upset">⚖️ 高赔平局单挑</span>` : ''}
-                ${ev ? `<span class="pill" style="border-color:#22c55e;color:#4ade80;">💎 ${ev.label}赔率划算(正EV)</span>` : ''}
+                <span class="pill" style="${flags.isOu25?'border-color:#f59e0b;color:#fde047;':''}">大2.5球 <strong>${((p.over_25_prob||0)*100).toFixed(0)}%</strong></span>
+                ${dc['1X'] && dc['X2'] ? `<span class="pill" style="border-color:#38bdf8;color:#7dd3fc;">2选1 ${p.final_prob_home>=p.final_prob_away ? `主不败(1X) ${(dc['1X']*100).toFixed(0)}%` : `客不败(X2) ${(dc['X2']*100).toFixed(0)}%`}</span>` : ''}
+                ${lot.recommended_handicap ? `<span class="pill">🎯 ${lot.recommended_handicap.label} ${(lot.recommended_handicap.prob*100).toFixed(0)}%</span>` : ''}
+                ${p.recommended_outcome === 'D' ? `<span class="tag-upset">⚖️ 平局单挑</span>` : ''}
+                ${ev ? `<span class="pill" style="border-color:#22c55e;color:#4ade80;">💎 ${ev.label}正EV</span>` : ''}
               </div>
               ${c && c.play_advice ? `<div style="font-size:11px;color:#e2e8f0;margin-top:4px;">${c.play_advice}</div>` : ''}
             ` : `<div style="font-size:12px;color:var(--muted);">云端将在赛前自动补全三层量化预测与热力图</div>`}
@@ -1341,6 +1364,15 @@ MOBILE_HTML = r"""<!DOCTYPE html>
           <div style="font-size:10px;color:var(--muted);margin-top:5px;">引擎通道：${gi.provider || 'GPT'} · 更新于 ${(gi.updated_at||'').slice(0,16).replace('T',' ')} UTC</div>
         </div>` : '';
 
+      const v30m = lot.v30_meta || null;
+      const v30AnchorHtml = (v30m && v30m.anchor_weight > 0) ? `
+        <div style="margin-top:8px;padding:7px 9px;border-radius:8px;background:rgba(56,189,248,.08);border:1px solid rgba(56,189,248,.30);font-size:11px;line-height:1.55;">
+          <strong style="color:#7dd3fc;">📐 v3.0 市场贝叶斯锚定明细（锚定权重 ${Math.round(v30m.anchor_weight*100)}%）</strong><br/>
+          • 锚定前纯数理底盘：主 ${(v30m.raw_prob_home*100).toFixed(1)}% / 平 ${(v30m.raw_prob_draw*100).toFixed(1)}% / 客 ${(v30m.raw_prob_away*100).toFixed(1)}%（xG ${Number(v30m.raw_home_xg||0).toFixed(2)}:${Number(v30m.raw_away_xg||0).toFixed(2)}）<br/>
+          • 全球市场去水隐含：主 ${((p.market_prob_home||0)*100).toFixed(1)}% / 平 ${((p.market_prob_draw||0)*100).toFixed(1)}% / 客 ${((p.market_prob_away||0)*100).toFixed(1)}%<br/>
+          • v3.0 融合终判：主 ${(p.final_prob_home*100).toFixed(1)}% / 平 ${(p.final_prob_draw*100).toFixed(1)}% / 客 ${(p.final_prob_away*100).toFixed(1)}%（xG ${p.final_home_xg.toFixed(2)}:${p.final_away_xg.toFixed(2)}）
+        </div>` : '';
+
       sheet.innerHTML = `
         <div class="sheet-head">
           <div>
@@ -1358,6 +1390,7 @@ MOBILE_HTML = r"""<!DOCTYPE html>
             <strong>胜负概率：</strong>主胜 ${(p.final_prob_home*100).toFixed(1)}% / 平局 ${(p.final_prob_draw*100).toFixed(1)}% / 客胜 ${(p.final_prob_away*100).toFixed(1)}%（看好 <strong>${OUT_ZH[p.recommended_outcome]}</strong>）
           </div>
           <div style="font-size:12px;color:var(--accent);">${p.traffic_note || ''}</div>
+          ${v30AnchorHtml}
         </div>
         ${giHtml}
 
@@ -1460,14 +1493,29 @@ MOBILE_HTML = r"""<!DOCTYPE html>
       const uclBox = renderCompBox('⭐ 欧冠专属实盘复盘', 'ucl', rs.ucl_summary, rs.parlay_review_ucl);
       const top5Box = renderCompBox('🌍 五大联赛实盘复盘', 'top5', rs.top5_summary, rs.parlay_review_top5, top5Pills ? `<div class="pill-row">${top5Pills}</div>` : '');
 
-      const auditDate = rs.audit_start_date || '2026-12-01';
+      const auditDate = rs.audit_start_date || '2026-12-12';
+      const auditEnd = rs.audit_end_date || '2026-12-25';
+      const prevAuditDate = rs.prev_audit_start_date || '2026-12-01';
       const as = rs.audit_summary;
+      const aes = rs.audit_exec_summary;
+      const pas = rs.prev_audit_summary;
       const bs = rs.beta_summary;
+      const exs = rs.executable_summary;
       const auditBanner = `
-        <div style="margin:8px 0;padding:8px 11px;border-radius:9px;background:rgba(16,185,129,.10);border:1px solid rgba(16,185,129,.40);font-size:12px;line-height:1.6;">
-          <strong style="color:#34d399;">🔒 公开实盘公证期（${auditDate} 起 · v2.5 参数封冻 14 天）</strong>：
-          ${as ? `已公证 <strong>${as.total}</strong> 场 · 单选命中 <strong>${as.hits}/${as.total} (${(as.acc*100).toFixed(1)}%)</strong>${as.flat_profit!=null ? ` · 均注100元 <strong style="color:${as.flat_profit>=0?'#4ade80':'#f87171'};">${as.flat_profit>=0?'+':''}${as.flat_profit}元 (ROI ${as.flat_roi>=0?'+':''}${as.flat_roi}%)</strong>` : ''}` : '明日开赛正式启跑（每单预测与配串均在赛前于 GitHub 公开上链锁死，零事后修改）'}
-          ${bs ? ` &nbsp;|&nbsp; <span style="color:var(--muted);">🧪 内测调参期(11-25~11-30)：${bs.hits}/${bs.total}(${(bs.acc*100).toFixed(1)}%)${bs.flat_profit!=null?` · ${bs.flat_profit>=0?'+':''}${bs.flat_profit}元`:''}</span>` : ''}
+        <div style="margin:8px 0;padding:9px 11px;border-radius:9px;background:rgba(16,185,129,.10);border:1px solid rgba(16,185,129,.42);font-size:12px;line-height:1.65;">
+          <div>
+            <strong style="color:#34d399;">🔒 v3.0 新公开实盘公证期（${auditDate} ~ ${auditEnd} · 参数封冻 14 天）</strong>：
+            ${as ? `已公证 <strong>${as.total}</strong> 场 · 全量命中 <strong>${as.hits}/${as.total} (${(as.acc*100).toFixed(1)}%)</strong>${as.flat_profit!=null ? ` · 均注100元 <strong style="color:${as.flat_profit>=0?'#4ade80':'#f87171'};">${as.flat_profit>=0?'+':''}${as.flat_profit}元 (ROI ${as.flat_roi>=0?'+':''}${as.flat_roi}%)</strong>` : ''}${aes ? ` ｜ 🎯精选单 <strong>${aes.hits}/${aes.total} (${(aes.acc*100).toFixed(1)}%)</strong>${aes.flat_profit!=null?` (<strong style="color:${aes.flat_profit>=0?'#4ade80':'#f87171'};">${aes.flat_profit>=0?'+':''}${aes.flat_profit}元</strong>)`:''}` : ''}` : '今日起正式启跑（市场贝叶斯锚定 + 5h 提前锁单，零事后篡改，全部前序历史账本完整保留）'}
+          </div>
+          <div style="margin-top:4px;color:var(--muted);font-size:11px;">
+            ${pas ? `📜 前序 v2.5 公证归档(${prevAuditDate}~12-11)：${pas.hits}/${pas.total}(${(pas.acc*100).toFixed(1)}%)${pas.flat_profit!=null?` · ${pas.flat_profit>=0?'+':''}${pas.flat_profit}元(ROI ${pas.flat_roi}%)`:''}` : ''}
+            ${bs ? ` &nbsp;|&nbsp; 🧪 内测期(11-25~11-30)：${bs.hits}/${bs.total}(${(bs.acc*100).toFixed(1)}%)${bs.flat_profit!=null?` · ${bs.flat_profit>=0?'+':''}${bs.flat_profit}元`:''}` : ''}
+          </div>
+        </div>
+        <div style="margin:6px 0 8px;padding:7px 11px;border-radius:8px;background:rgba(56,189,248,.08);border:1px solid rgba(56,189,248,.28);font-size:12px;display:flex;gap:12px;flex-wrap:wrap;align-items:center;">
+          ${exs ? `<span>🎯 <strong>全期可执行精选单(🟢≥60分)</strong>：<strong>${exs.hits}/${exs.total} (${(exs.acc*100).toFixed(1)}%)</strong>${exs.flat_profit!=null?` · 均注100元 <strong style="color:${exs.flat_profit>=0?'#4ade80':'#f87171'};">${exs.flat_profit>=0?'+':''}${exs.flat_profit}元 (ROI ${exs.flat_roi>=0?'+':''}${exs.flat_roi}%)</strong>`:''}</span>` : ''}
+          ${rs.ou25_acc != null ? `<span>⚽ <strong>大小球 O/U 2.5</strong>：<strong>${rs.ou25_hits}/${rs.ou25_total} (${(rs.ou25_acc*100).toFixed(1)}%)</strong>${rs.ou25_featured_total ? `（🔥大2.5精选 ${rs.ou25_featured_hits}/${rs.ou25_featured_total} · ${(rs.ou25_featured_acc*100).toFixed(0)}%）` : ''}</span>` : ''}
+          ${rs.double_chance_acc != null ? `<span>🛡️ <strong>2选1双选不败</strong>：<strong>${rs.double_chance_hits}/${rs.total} (${(rs.double_chance_acc*100).toFixed(1)}%)</strong></span>` : ''}
         </div>`;
 
       let summaryHtml = `
@@ -1553,8 +1601,10 @@ MOBILE_HTML = r"""<!DOCTYPE html>
           </div>` : '';
 
         const phaseBadge = day >= auditDate
-          ? `<span class="tag-val" style="margin-left:6px;">🔒公开公证期</span>`
-          : `<span class="pill" style="margin-left:6px;color:var(--muted);">🧪内测调参期</span>`;
+          ? `<span class="tag-val" style="margin-left:6px;">🔒v3.0公证期</span>`
+          : (day >= prevAuditDate
+              ? `<span class="pill" style="margin-left:6px;color:#fbbf24;border-color:rgba(245,158,11,.4);">📜v2.5前序归档</span>`
+              : `<span class="pill" style="margin-left:6px;color:var(--muted);">🧪内测调参期</span>`);
 
         return `
           <div class="day-group">
@@ -1605,19 +1655,35 @@ MOBILE_HTML = r"""<!DOCTYPE html>
       const bt = DATA.backtest;
       if (!bt) { document.getElementById('btWrap').innerHTML = '<div class="box">暂无回测数据</div>'; return; }
       const rawMap = (bt.details && bt.details.league_summaries) || {};
+      const lb = (bt.details && bt.details.light_breakdown) || {};
       const order = ['UCL', 'EPL', 'LALIGA', 'SERIEA', 'BUNDESLIGA', 'LIGUE1'];
       const lgs = Object.entries(rawMap)
         .map(([k, v]) => ({ league_code: v.league_code || k, ...v }))
         .sort((a, b) => (order.indexOf(a.league_code) === -1 ? 99 : order.indexOf(a.league_code)) - (order.indexOf(b.league_code) === -1 ? 99 : order.indexOf(b.league_code)));
+      const lbHtml = Object.keys(lb).length ? `
+        <div class="box">
+          <h4>🚦 v3.0 红绿灯分层验准（验证绿灯 > 黄灯 > 红灯严格单调性）</h4>
+          <table>
+            <thead><tr><th>灯色分档</th><th>样本</th><th>胜平负命中</th><th>真实赔率均注100元</th><th>回报率 ROI</th></tr></thead>
+            <tbody>${['GREEN','YELLOW','RED'].filter(k=>lb[k]).map(k=>{
+              const x = lb[k];
+              return `<tr><td><span class="light-${k}">${LIGHT_ZH[k]||k}</span></td><td>${x.total}</td><td><strong>${(x.acc*100).toFixed(1)}%</strong> (${x.hits}/${x.total})</td><td style="color:${(x.profit||0)>=0?'#4ade80':'#f87171'};">${x.profit!=null?(x.profit>=0?'+':'')+x.profit+'元':'-'}</td><td style="color:${(x.roi||0)>=0?'#4ade80':'#f87171'};">${x.roi!=null?(x.roi>=0?'+':'')+x.roi+'%':'-'}</td></tr>`;
+            }).join('')}</tbody>
+          </table>
+        </div>` : '';
       document.getElementById('btWrap').innerHTML = `
         <div class="box">
-          <h4>🏆 欧冠 + 五大联赛近 45 天无作弊滚动回测（${bt.date_from} ~ ${bt.date_to}，共 ${bt.total_matches} 场）</h4>
+          <h4>🏆 v3.0 欧冠 + 五大联赛无作弊滚动回测（${bt.date_from} ~ ${bt.date_to}，共 ${bt.total_matches} 场）</h4>
           <div class="pill-row">
-            <span class="pill">数理底盘命中 <strong>${(bt.outcome_accuracy*100).toFixed(1)}%</strong></span>
+            <span class="pill">v3.0 锚定命中 <strong>${(bt.outcome_accuracy*100).toFixed(1)}%</strong></span>
             <span class="pill">机构赔率基准 <strong>${bt.market_accuracy?(bt.market_accuracy*100).toFixed(1)+'%':'-'}</strong></span>
             <span class="pill">Top3比分命中 <strong>${(bt.top3_score_accuracy*100).toFixed(1)}%</strong></span>
+            ${bt.details && bt.details.ou25_acc != null ? `<span class="pill">大小球 O/U 2.5 <strong>${(bt.details.ou25_acc*100).toFixed(1)}%</strong></span>` : ''}
+            ${bt.details && bt.details.flat_roi != null ? `<span class="pill">全量均注ROI <strong style="color:${bt.details.flat_roi>=0?'#4ade80':'#f87171'};">${bt.details.flat_roi>=0?'+':''}${bt.details.flat_roi}%</strong></span>` : ''}
+            <span class="pill">概率误差 Brier <strong>${bt.brier_score}</strong></span>
           </div>
         </div>
+        ${lbHtml}
         <div class="box">
           <h4>🌍 分赛事回测明细（⭐ 欧冠与五大联赛同台验准）</h4>
           <table>

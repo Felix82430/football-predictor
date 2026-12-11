@@ -152,11 +152,12 @@ def build_daily_brief_card(items: List[Dict[str, Any]], title_suffix: str = "每
 
         extra_md = ("\n" + "\n".join(extra_lines)) if extra_lines else ""
 
+        exec_tag = "🎯可执行精选" if conf.get("is_executable") else ("🔥大2.5精选" if conf.get("is_ou25_featured") else "👀观望/2选1")
         md = (
-            f"**No.{idx+1}  {conf['stars']} 把握度 {conf['score']:.0f}分（{conf['tier']}）**\n"
+            f"**No.{idx+1}  {conf['stars']} 把握度 {conf['score']:.0f}分（{exec_tag}）**\n"
             f"**[{m['league_name']}] {m['home_team_cn']} vs {m['away_team_cn']}**  {m['kickoff_bjt']}  {icon} {lock_tag}\n"
             f"• 胜负概率：主胜 **{p['final_prob_home']*100:.1f}%** | 平局 **{p['final_prob_draw']*100:.1f}%** | 客胜 **{p['final_prob_away']*100:.1f}%**  →  **看好：{rec}**\n"
-            f"• 最可能3个比分：{top3_str}（预计进球 {p['final_home_xg']:.2f} : {p['final_away_xg']:.2f}）"
+            f"• 最可能3个比分：{top3_str}（预计进球 {p['final_home_xg']:.2f} : {p['final_away_xg']:.2f} · 大2.5球 {p.get('over_25_prob',0)*100:.0f}%）"
             f"{extra_md}\n"
             f"• 为什么排第{idx+1}：{conf['reason']}\n"
             f"• 赔率体检：{p.get('traffic_note', '')}"
@@ -180,7 +181,7 @@ def build_daily_brief_card(items: List[Dict[str, Any]], title_suffix: str = "每
     return {
         "config": {"wide_screen_mode": True},
         "header": {
-            "title": {"tag": "plain_text", "content": f"⚽ 足球量化情报官 · {title_suffix}"},
+            "title": {"tag": "plain_text", "content": f"⚽ 足球量化情报官 v3.0 · {title_suffix}"},
             "template": "blue",
         },
         "elements": elements,
@@ -267,11 +268,24 @@ def build_review_report_card(summary: Dict[str, Any], reviews: List[Dict[str, An
         split_lines.append(f"🌍 **五大联赛**：{ts['hits']}/{ts['total']}（{ts['acc']*100:.1f}%）· Top3 {ts['top3_hits']}/{ts['total']}{t_p}")
     split_md = ("\n" + "\n".join(split_lines)) if split_lines else ""
 
+    exs = summary.get("executable_summary")
+    exec_md = (
+        f"\n**🎯 可执行精选账本(🟢≥60分)**：**{exs['hits']}/{exs['total']}（{exs['acc']*100:.1f}%）**"
+        + (f" · 均注100元 **{exs['flat_profit']:+.1f}元 (ROI {exs['flat_roi']:+.1f}%)**" if exs.get("flat_profit") is not None else "")
+        if exs
+        else ""
+    )
+    ou_md = (
+        f" | **⚽ 大小球2.5**：**{summary['ou25_hits']}/{summary['ou25_total']}（{summary['ou25_acc']*100:.1f}%）**"
+        if summary.get("ou25_acc") is not None
+        else ""
+    )
+
     header_md = (
-        f"**累计复盘场次**：**{summary['total']}** 场{gr_md}\n"
+        f"**累计复盘场次**：**{summary['total']}** 场{gr_md}{ou_md}\n"
         f"**胜平负单选(3选1)命中率**：**{summary['outcome_acc']*100:.1f}%**（{summary['outcome_hits']}/{summary['total']}）\n"
         f"**前3候选比分(Top3)猜中**：**{summary['top3_acc']*100:.1f}%**（{summary['top3_hits']}/{summary['total']}，第1首选直中 {summary['exact_top1_hits']} 场）"
-        f"{split_md}\n"
+        f"{exec_md}{split_md}\n"
         f"**没猜中的原因拆解**：场面占优/前75分钟红牌运气差 {summary['luck_misses']} 场 | 模型需改进 {summary['model_misses']} 场 | 黄红灯提前避雷 {summary['upset_saves']} 次"
         f"{tier_md}{roi_md}{clv_md}"
     )

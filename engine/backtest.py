@@ -13,7 +13,15 @@ from typing import Any, Dict, List
 import httpx
 import pandas as pd
 
-from config import CACHE_DIR, LEAGUES, load_settings
+from config import (
+    CACHE_DIR,
+    LEAGUES,
+    MODEL_VERSION,
+    V30_ANCHOR_WEIGHT_TOP5,
+    V30_ANCHOR_WEIGHT_UCL_CROSS,
+    V30_ANCHOR_WEIGHT_UCL_TOP5,
+    load_settings,
+)
 from data_sources.espn_client import ESPN_BASE, _parse_espn_odds
 from data_sources.football_data_client import load_all_top5_history, load_league_history
 from data_sources.team_names import normalize_team_name, to_cn_name
@@ -21,6 +29,7 @@ from database import now_iso, save_backtest_run
 from engine.dixon_coles import DixonColesModel, build_score_matrix
 from engine.elo_rating import compute_elo_ratings, elo_to_expected_goals
 from engine.market_math import invert_market_to_expected_goals, power_devig
+from engine.predictor import compute_traffic_light
 
 
 def _fetch_ucl_finished_history(lookback_days: int = 55) -> List[Dict[str, Any]]:
@@ -160,10 +169,13 @@ def run_rolling_backtest(
                     h_elo = elo_map.get(home, 1460.0)
                     a_elo = elo_map.get(away, 1460.0)
                     lam_h, lam_a = elo_to_expected_goals(h_elo, a_elo)
+                    raw_pred = build_score_matrix(lam_h, lam_a, rho=-0.06)
 
                     oh, od, oa = row.get("OddsH"), row.get("OddsD"), row.get("OddsA")
                     mkt_hit = None
-                    if pd.notna(oh) and pd.notna(od) and pd.notna(oa) and float(oh) > 1.0 and float(od) > 1.0 and float(oa) > 1.0:
+                    mkt_probs = (None, None, None)
+                    has_odds = pd.notna(oh) and pd.notna(od) and pd.notna(oa) and float(oh) > 1.0 and float(od) > 1.0 and float(oa) > 1.0
+                    if has_odds:
                         oh_f, od_f, oa_f = float(oh), float(od), float(oa)
                         mkt_probs = power_devig(oh_f, od_f, oa_f)
                         mkt_eg = invert_market_to_expected_goals(
@@ -173,9 +185,9 @@ def run_rolling_backtest(
                             under_odds=row.get("under_odds") if pd.notna(row.get("under_odds")) else None,
                         )
                         if mkt_eg:
-                            anchor_w = 0.80 if (not has_h and not has_a) else (0.60 if (not has_h or not has_a) else 0.30)
-                            lam_h = round((1.0 - anchor_w) * lam_h + anchor_w * mkt_eg[0], 3)
-                            lam_a = round((1.0 - anchor_w) * lam_a + anchor_w * mkt_eg[1], 3)
+                            anchor_w = V30_ANCHOR_WEIGHT_UCL_TOP5 if (has_h and has_a) else V30_ANCHOR_WEIGHT_UCL_CROSS
+                            lam_h = round((lam_h ** (1.0 - anchor_w)) * (mkt_eg[0] ** anchor_w), 3)
+                            lam_a = round((lam_a ** (1.0 - anchor_w)) * (mkt_eg[1] ** anchor_w), 3)
 
                     pred = build_score_matrix(lam_h, lam_a, rho=-0.06)
                     hg, ag = int(row["FTHG"]), int(row["FTAG"])
@@ -188,10 +200,22 @@ def run_rolling_backtest(
                     probs = (pred["prob_home"], pred["prob_draw"], pred["prob_away"])
                     brier = _brier_score(probs, actual_out)
                     ll = _log_loss(probs, actual_out)
-
-                    if pd.notna(oh) and pd.notna(od) and pd.notna(oa) and float(oh) > 1.0:
-                        mkt_rec = min([("H", float(oh)), ("D", float(od)), ("A", float(oa))], key=lambda x: x[1])[0]
+                    light, _ = compute_traffic_light(
+                        probs,
+                        mkt_probs,
+                        has_strong_intel=False,
+                        abnormal_odds_shift=False,
+                        recommended_outcome=rec_out,
+                        raw_probs=(raw_pred["prob_home"], raw_pred["prob_draw"], raw_pred["prob_away"]),
+                    )
+                    rec_odd = None
+                    if has_odds:
+                        oh_f, od_f, oa_f = float(oh), float(od), float(oa)
+                        mkt_rec = min([("H", oh_f), ("D", od_f), ("A", oa_f)], key=lambda x: x[1])[0]
                         mkt_hit = 1 if mkt_rec == actual_out else 0
+                        rec_odd = oh_f if rec_out == "H" else (od_f if rec_out == "D" else oa_f)
+                    flat_profit = (round((rec_odd - 1.0) * 100.0, 1) if hit else -100.0) if rec_odd else None
+                    ou25_hit = 1 if ((pred["over_25_prob"] >= 0.5) == ((hg + ag) >= 3)) else 0
 
                     lg_hits += hit
                     lg_top3 += top3_hit
@@ -211,6 +235,10 @@ def run_rolling_backtest(
                             "prob_home": pred["prob_home"],
                             "prob_draw": pred["prob_draw"],
                             "prob_away": pred["prob_away"],
+                            "traffic_light": light,
+                            "rec_odds": round(rec_odd, 2) if rec_odd else None,
+                            "flat_profit": flat_profit,
+                            "ou25_hit": ou25_hit,
                             "hit": hit,
                             "top3_hit": top3_hit,
                             "mkt_hit": mkt_hit,
@@ -262,9 +290,37 @@ def run_rolling_backtest(
                 continue
 
             for _, row in week_grp.iterrows():
-                pred = model.predict(row["HomeTeam"], row["AwayTeam"])
-                if not pred:
+                eg = model.predict_expected_goals(row["HomeTeam"], row["AwayTeam"])
+                if not eg:
                     continue
+                lam_h, lam_a = eg
+                raw_pred = build_score_matrix(lam_h, lam_a, rho=model.rho)
+
+                # v3.0 五大联赛同步使用历史真实赔率做市场贝叶斯锚定（无未来函数）
+                mkt_hit = None
+                mkt_probs = (None, None, None)
+                rec_odd = None
+                has_odds = pd.notna(row.get("OddsH")) and pd.notna(row.get("OddsD")) and pd.notna(row.get("OddsA"))
+                if has_odds:
+                    oh, od, oa = float(row["OddsH"]), float(row["OddsD"]), float(row["OddsA"])
+                    if oh > 1.01 and od > 1.01 and oa > 1.01:
+                        mkt_probs = power_devig(oh, od, oa)
+                        ou_o = next((float(row[c]) for c in ("P>2.5", "Avg>2.5", "B365>2.5") if c in row and pd.notna(row[c]) and float(row[c]) > 1.01), None)
+                        ou_u = next((float(row[c]) for c in ("P<2.5", "Avg<2.5", "B365<2.5") if c in row and pd.notna(row[c]) and float(row[c]) > 1.01), None)
+                        mkt_eg = invert_market_to_expected_goals(
+                            mkt_probs,
+                            over_under_line=2.5 if (ou_o and ou_u) else None,
+                            over_odds=ou_o,
+                            under_odds=ou_u,
+                        )
+                        if mkt_eg:
+                            w = V30_ANCHOR_WEIGHT_TOP5
+                            lam_h = round((lam_h ** (1.0 - w)) * (mkt_eg[0] ** w), 3)
+                            lam_a = round((lam_a ** (1.0 - w)) * (mkt_eg[1] ** w), 3)
+                    else:
+                        has_odds = False
+
+                pred = build_score_matrix(lam_h, lam_a, rho=model.rho)
                 hg, ag = int(row["FTHG"]), int(row["FTAG"])
                 actual_score = f"{hg}-{ag}"
                 actual_out = "H" if hg > ag else ("D" if hg == ag else "A")
@@ -276,13 +332,22 @@ def run_rolling_backtest(
                 probs = (pred["prob_home"], pred["prob_draw"], pred["prob_away"])
                 brier = _brier_score(probs, actual_out)
                 ll = _log_loss(probs, actual_out)
+                light, _ = compute_traffic_light(
+                    probs,
+                    mkt_probs,
+                    has_strong_intel=False,
+                    abnormal_odds_shift=False,
+                    recommended_outcome=rec_out,
+                    raw_probs=(raw_pred["prob_home"], raw_pred["prob_draw"], raw_pred["prob_away"]),
+                )
 
-                # 对比当时市场赔率主推方向
-                mkt_hit = None
-                if pd.notna(row.get("OddsH")) and pd.notna(row.get("OddsD")) and pd.notna(row.get("OddsA")):
+                if has_odds:
                     oh, od, oa = float(row["OddsH"]), float(row["OddsD"]), float(row["OddsA"])
                     mkt_rec = min([("H", oh), ("D", od), ("A", oa)], key=lambda x: x[1])[0]
                     mkt_hit = 1 if mkt_rec == actual_out else 0
+                    rec_odd = oh if rec_out == "H" else (od if rec_out == "D" else oa)
+                flat_profit = (round((rec_odd - 1.0) * 100.0, 1) if hit else -100.0) if rec_odd else None
+                ou25_hit = 1 if ((pred["over_25_prob"] >= 0.5) == ((hg + ag) >= 3)) else 0
 
                 lg_hits += hit
                 lg_top3 += top3_hit
@@ -303,6 +368,10 @@ def run_rolling_backtest(
                         "prob_home": pred["prob_home"],
                         "prob_draw": pred["prob_draw"],
                         "prob_away": pred["prob_away"],
+                        "traffic_light": light,
+                        "rec_odds": round(rec_odd, 2) if rec_odd else None,
+                        "flat_profit": flat_profit,
+                        "ou25_hit": ou25_hit,
                         "hit": hit,
                         "top3_hit": top3_hit,
                         "mkt_hit": mkt_hit,
@@ -332,11 +401,34 @@ def run_rolling_backtest(
 
     mkt_rows = [r["mkt_hit"] for r in all_records if r["mkt_hit"] is not None]
     mkt_acc = round(sum(mkt_rows) / len(mkt_rows), 4) if mkt_rows else None
+    ou25_acc = round(sum(r.get("ou25_hit", 0) for r in all_records) / total, 4)
+
+    pft_rows = [r["flat_profit"] for r in all_records if r.get("flat_profit") is not None]
+    flat_profit = round(sum(pft_rows), 1) if pft_rows else None
+    flat_roi = round(sum(pft_rows) / (len(pft_rows) * 100.0) * 100.0, 1) if pft_rows else None
+
+    light_breakdown = {}
+    for lc in ("GREEN", "YELLOW", "RED"):
+        sub = [r for r in all_records if r.get("traffic_light") == lc]
+        if sub:
+            sp = [r["flat_profit"] for r in sub if r.get("flat_profit") is not None]
+            light_breakdown[lc] = {
+                "total": len(sub),
+                "hits": sum(r["hit"] for r in sub),
+                "acc": round(sum(r["hit"] for r in sub) / len(sub), 4),
+                "profit": round(sum(sp), 1) if sp else None,
+                "roi": round(sum(sp) / (len(sp) * 100.0) * 100.0, 1) if sp else None,
+            }
 
     date_from = date_min_seen.strftime("%Y-%m-%d") if date_min_seen else ""
     date_to = date_max_seen.strftime("%Y-%m-%d") if date_max_seen else ""
 
     details = {
+        "model_version": MODEL_VERSION,
+        "ou25_acc": ou25_acc,
+        "flat_profit": flat_profit,
+        "flat_roi": flat_roi,
+        "light_breakdown": light_breakdown,
         "league_summaries": league_summaries,
         "recent_matches": sorted(all_records, key=lambda x: x["date"], reverse=True)[:40],
     }

@@ -16,6 +16,12 @@ import json
 import re
 from typing import Any, Dict, List, Optional
 
+from config import (
+    AUDIT_END_DATE,
+    AUDIT_START_DATE,
+    PREV_AUDIT_START_DATE,
+    V30_EXEC_MIN_SCORE,
+)
 from data_sources.espn_client import fetch_event_summary
 from database import (
     add_tuning_lesson,
@@ -134,10 +140,16 @@ def review_finished_matches(
         h_shots = _extract_stat_float(box_stats.get(m["home_team"], {}), "totalShots")
         a_shots = _extract_stat_float(box_stats.get(m["away_team"], {}), "totalShots")
 
-        # 判断赛前 AI 情报修正是否帮了倒忙
+        # 判断赛前动态情报修正是否真参与了翻转（修复 V2.6 清单 #4 误报 Bug：必须实际存在非零情报 delta）
         base_probs = {"H": pred["base_prob_home"], "D": pred["base_prob_draw"], "A": pred["base_prob_away"]}
         base_rec = max(base_probs, key=base_probs.get)
-        intel_flipped = base_rec != pred["recommended_outcome"]
+        has_nonzero_intel = (
+            abs(float(pred.get("home_intel_delta") or 0.0)) + abs(float(pred.get("away_intel_delta") or 0.0))
+        ) > 1e-4
+        rec_changed = base_rec != pred["recommended_outcome"]
+        intel_flipped = rec_changed and has_nonzero_intel
+        draw_rule_flipped = rec_changed and (not has_nonzero_intel) and (pred["recommended_outcome"] == "D")
+        anchor_flipped = rec_changed and (not has_nonzero_intel) and (not draw_rule_flipped)
 
         # 自动归因逻辑
         if outcome_hit == 1:
@@ -180,6 +192,12 @@ def review_finished_matches(
                         lesson=f"{m['home_team_cn']} vs {m['away_team_cn']}（{actual_score}）：情报修正把原本正确的数理底座改偏。",
                         suggested_action="检查该场情报来源可信度，避免在缺乏官宣首发时给出接近上限的修正分。",
                     )
+                elif draw_rule_flipped:
+                    parts.append("本场由低球胶着平局单挑规则触发推平未中，非动态情报误改。")
+                    tuning = "持续观察平局单挑触发条件（总球期望与单边盘口倾斜门槛），切勿单场乱调。"
+                elif anchor_flipped and base_rec == actual_out:
+                    parts.append("裸模型方向正确但市场赔率强烈反向锚定后改判未中，属冷门逆市穿盘局。")
+                    tuning = "记录市场热门爆冷样本，核对红绿灯是否已提前降档预警。"
                 elif pred["traffic_light"] == "RED":
                     parts.append("赛前红绿灯已发出🔴红灯警告（与市场分歧过大），印证市场提前消化了咱未捕捉到的隐性信息。")
                     tuning = "严格遵守红灯场次纪律：凡红灯且无硬首发实锤的场次，只观望不强推。"
@@ -258,7 +276,7 @@ def _extract_stat_float(stats: Dict[str, str], key: str) -> Optional[float]:
         return None
 
 
-AUDIT_START_DATE = "2026-12-01"
+# 公证期起止日期统一从 config.py 注入（v3.0: 2026-12-12 ~ 2026-12-25，保留 v2.5 与内测期历史全账）
 
 
 def _evaluate_daily_parlays(
@@ -604,9 +622,12 @@ def summarize_review_performance(reviews: List[Dict[str, Any]]) -> Dict[str, Any
                 "acc": round(sum(x["outcome_hit"] for x in grp) / len(grp), 4),
             }
 
-    # 全玩法长期命中率统计 + v1.7 模拟 100 元均注真实盈亏 ROI 账本（杜绝“只看胜率不看赔率”自嗨）
+    # 全玩法长期命中率统计 + 单场 100 元均注真实盈亏 ROI 账本（含 v3.0 可执行精选独立账本 & 大小球/双选）
     dc_hits = 0
     o25_hits = 0
+    o25_total = 0
+    o25_feat_hits = 0
+    o25_feat_total = 0
     green_total = 0
     green_hits = 0
     stake_unit = 100.0
@@ -614,6 +635,7 @@ def summarize_review_performance(reviews: List[Dict[str, Any]]) -> Dict[str, Any
     flat_return = 0.0
     high_stake = 0.0
     high_return = 0.0
+    exec_revs: List[Dict[str, Any]] = []
 
     # 一次性查出各场最新欧赔用于计算均注真实收益
     odds_map: Dict[str, Dict[str, Any]] = {}
@@ -641,8 +663,14 @@ def summarize_review_performance(reviews: List[Dict[str, Any]]) -> Dict[str, Any
             green_total += 1
             green_hits += int(r["outcome_hit"])
         if r.get("over_25_prob") is not None:
-            pred_o25 = float(r["over_25_prob"]) >= 0.5
-            o25_hits += 1 if (pred_o25 == ((hg + ag) >= 3)) else 0
+            o25_p = float(r["over_25_prob"])
+            pred_o25 = o25_p >= 0.5
+            actual_o25 = (hg + ag) >= 3
+            o25_total += 1
+            o25_hits += 1 if (pred_o25 == actual_o25) else 0
+            if o25_p >= 0.58:
+                o25_feat_total += 1
+                o25_feat_hits += 1 if actual_o25 else 0
 
         # 单场 100 元均注测算（按主推胜平负实际欧赔）
         rec_out = r.get("recommended_outcome")
@@ -661,6 +689,13 @@ def summarize_review_performance(reviews: List[Dict[str, Any]]) -> Dict[str, Any
         else:
             r["used_odds"] = None
             r["flat_profit"] = None
+
+        # v3.0 可执行精选单认定：🟢绿灯且把握度 >=60分（剔除🔴红灯、🟡观望局与低分五五开）
+        if r.get("traffic_light") == "GREEN" and float(r.get("confidence_score") or 0) >= V30_EXEC_MIN_SCORE:
+            r["is_executable"] = True
+            exec_revs.append(r)
+        else:
+            r["is_executable"] = False
 
     def _calc_group_stats(grp: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
         if not grp:
@@ -686,11 +721,18 @@ def summarize_review_performance(reviews: List[Dict[str, Any]]) -> Dict[str, Any
     ucl_revs = [r for r in reviews if r.get("league_code") == "UCL"]
     top5_revs = [r for r in reviews if r.get("league_code") != "UCL"]
     audit_revs = [r for r in reviews if str(r.get("kickoff_bjt") or "")[:10] >= AUDIT_START_DATE]
-    beta_revs = [r for r in reviews if str(r.get("kickoff_bjt") or "")[:10] < AUDIT_START_DATE]
+    prev_audit_revs = [
+        r for r in reviews
+        if PREV_AUDIT_START_DATE <= str(r.get("kickoff_bjt") or "")[:10] < AUDIT_START_DATE
+    ]
+    beta_revs = [r for r in reviews if str(r.get("kickoff_bjt") or "")[:10] < PREV_AUDIT_START_DATE]
     ucl_summary = _calc_group_stats(ucl_revs)
     top5_summary = _calc_group_stats(top5_revs)
     audit_summary = _calc_group_stats(audit_revs)
+    audit_exec_summary = _calc_group_stats([r for r in audit_revs if r.get("is_executable")])
+    prev_audit_summary = _calc_group_stats(prev_audit_revs)
     beta_summary = _calc_group_stats(beta_revs)
+    executable_summary = _calc_group_stats(exec_revs)
 
     league_stats: Dict[str, Dict[str, Any]] = {}
     for code, cname in (
@@ -720,9 +762,16 @@ def summarize_review_performance(reviews: List[Dict[str, Any]]) -> Dict[str, Any
         "outcome_acc": round(hits / n, 4),
         "double_chance_hits": dc_hits,
         "double_chance_acc": round(dc_hits / n, 4),
+        "ou25_total": o25_total,
+        "ou25_hits": o25_hits,
+        "ou25_acc": round(o25_hits / o25_total, 4) if o25_total else None,
+        "ou25_featured_total": o25_feat_total,
+        "ou25_featured_hits": o25_feat_hits,
+        "ou25_featured_acc": round(o25_feat_hits / o25_feat_total, 4) if o25_feat_total else None,
         "green_total": green_total,
         "green_hits": green_hits,
         "green_acc": round(green_hits / green_total, 4) if green_total else None,
+        "executable_summary": executable_summary,
         "top3_hits": top3,
         "top3_acc": round(top3 / n, 4),
         "exact_top1_hits": top1,
@@ -739,7 +788,11 @@ def summarize_review_performance(reviews: List[Dict[str, Any]]) -> Dict[str, Any
         "ucl_summary": ucl_summary,
         "top5_summary": top5_summary,
         "audit_start_date": AUDIT_START_DATE,
+        "audit_end_date": AUDIT_END_DATE,
+        "prev_audit_start_date": PREV_AUDIT_START_DATE,
         "audit_summary": audit_summary,
+        "audit_exec_summary": audit_exec_summary,
+        "prev_audit_summary": prev_audit_summary,
         "beta_summary": beta_summary,
         "league_stats": league_stats,
         "parlay_review": parlay_review,

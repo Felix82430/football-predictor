@@ -37,6 +37,7 @@ def build_score_matrix(
     lam_away: float,
     rho: float = -0.06,
     max_goals: int = 8,
+    allow_draw_override: bool = True,
 ) -> Dict[str, Any]:
     """
     给定主客队预期进球（lam_home, lam_away）与低比分相关系数 rho，
@@ -105,16 +106,40 @@ def build_score_matrix(
     scores_flat.sort(key=lambda x: x[1], reverse=True)
     top_scores = [{"score": sc, "prob": round(pr, 4)} for sc, pr in scores_flat[:5]]
 
-    # v2.5 确定主推胜平负单选方向（3选1）：
-    # 经 298 场无未来函数真实赔率滚动回测验准（命中46.7%、平局ROI +62.5%）：
-    # 当平局概率 >= 29%、主客实力紧咬(|主-客| <= 10%) 且预计总进球 <= 2.60 时，明确单推「平局 D」
+    # v3.0 确定主推胜平负单选方向（3选1）：
+    # 1) 严控平局强推条件（须满足 allow_draw_override 且无单边大资金倾斜，高平局+紧咬+低总球才推 D）
+    # 2) 计算 is_tossup（五五开泥潭局：最高概率<44% 且领先第二项<9%）供红绿灯与风控直接拦截
     probs_map = {"H": prob_home, "D": prob_draw, "A": prob_away}
-    if prob_draw >= 0.29 and abs(prob_home - prob_away) <= 0.10 and (lam_h + lam_a) <= 2.60:
+    sorted_p = sorted([prob_home, prob_draw, prob_away], reverse=True)
+    max_p = sorted_p[0]
+    p_margin = sorted_p[0] - sorted_p[1]
+    is_tossup = bool(max_p < 0.44 and p_margin < 0.09)
+
+    draw_override_triggered = False
+    if (
+        allow_draw_override
+        and prob_draw >= 0.30
+        and abs(prob_home - prob_away) <= 0.08
+        and (lam_h + lam_a) <= 2.45
+    ):
         recommended = "D"
+        draw_override_triggered = True
     else:
         recommended = max(probs_map, key=probs_map.get)
 
-    # 体彩让球(-1/+1)高价值单选参考（也是3选1硬核单选，避开1.02垃圾蚊子肉）
+    # v3.0 Top3 首选比分方向协调：若主推 H/A 且同向最高比分与全场最高比分差距 <= 1.5%，
+    # 将同向最高比分置顶为第 1 首选（保留原始真实概率绝不造假），消除“推主胜首选却是1-1”的违和感
+    if recommended in ("H", "A") and top_scores:
+        def _matches_dir(sc: str) -> bool:
+            hi, aj = map(int, sc.split("-"))
+            return (hi > aj) if recommended == "H" else (aj > hi)
+
+        if not _matches_dir(top_scores[0]["score"]):
+            same_idx = next((idx for idx, it in enumerate(top_scores[:3]) if _matches_dir(it["score"])), None)
+            if same_idx is not None and (top_scores[0]["prob"] - top_scores[same_idx]["prob"]) <= 0.025:
+                top_scores[0], top_scores[same_idx] = top_scores[same_idx], top_scores[0]
+
+    # 体彩让球(-1/+1)高价值单选参考
     rec_handicap = None
     if prob_home >= 0.66 and rq_m1_h >= 0.48:
         rec_handicap = {"label": "主让(-1)胜", "prob": round(rq_m1_h, 4), "note": "主胜直赔偏低，体彩单选主让(-1)胜搏赢2球+"}
@@ -129,6 +154,17 @@ def build_score_matrix(
         "1X": round(prob_home + prob_draw, 4),  # 主不败（胜/平）
         "X2": round(prob_draw + prob_away, 4),  # 客不败（平/负）
         "12": round(prob_home + prob_away, 4),  # 分胜负（胜/负）
+    }
+    dc_pick = (
+        {"code": "1X", "label": "主不败(胜/平)", "prob": double_chance["1X"]}
+        if prob_home >= prob_away
+        else {"code": "X2", "label": "客不败(平/负)", "prob": double_chance["X2"]}
+    )
+    ou25_pick = {
+        "side": "OVER" if over_25 >= 0.5 else "UNDER",
+        "label": "大 2.5 球" if over_25 >= 0.5 else "小 2.5 球",
+        "prob": round(over_25 if over_25 >= 0.5 else (1.0 - over_25), 4),
+        "is_featured_over": bool(over_25 >= 0.58),  # 964场真实赔率回测 +8.12% ROI 黄金大球池
     }
     # 找出最稳的2个相邻总进球区间（体彩常见玩法如 2-3球）
     tg_rounded = {k: round(v, 4) for k, v in total_goals_dist.items()}
@@ -152,6 +188,8 @@ def build_score_matrix(
         "prob_draw": round(prob_draw, 4),
         "prob_away": round(prob_away, 4),
         "recommended_outcome": recommended,
+        "draw_override_triggered": draw_override_triggered,
+        "is_tossup": is_tossup,
         "top3_scores": top_scores[:3],
         "top5_scores": top_scores,
         "over_25_prob": round(over_25, 4),
@@ -169,6 +207,8 @@ def build_score_matrix(
             },
             "recommended_handicap": rec_handicap,
             "double_chance": double_chance,
+            "double_chance_pick": dc_pick,
+            "ou25_pick": ou25_pick,
             "total_goals": tg_rounded,
             "best_total_goals_range": {"range": best_tg_pair[0], "prob": round(best_tg_pair[1], 4)},
             "heatmap_5x5": heatmap_5x5,
@@ -190,6 +230,11 @@ class DixonColesModel:
         self.home_adv: float = 0.22
         self.rho: float = -0.06
         self.is_fitted: bool = False
+        # v3.0 本赛季分主客场进失球轻度收缩因子（解决主场龙/客场虫反差被单一系数抹平问题）
+        self.home_split_gf_mult: Dict[str, float] = {}
+        self.home_split_ga_mult: Dict[str, float] = {}
+        self.away_split_gf_mult: Dict[str, float] = {}
+        self.away_split_ga_mult: Dict[str, float] = {}
 
     def fit(self, df: pd.DataFrame, ref_date: Optional[pd.Timestamp] = None) -> "DixonColesModel":
         """拟合联赛历史数据（Date, HomeTeam, AwayTeam, FTHG, FTAG）"""
@@ -285,6 +330,39 @@ class DixonColesModel:
         self.home_adv = float(params[-2])
         self.rho = float(params[-1])
         self.is_fitted = True
+
+        # v3.0 计算本赛季分主客场进失球残差收缩因子（仅对本赛季主/客样本>=5场的球队生效，封顶 ±12%）
+        self.home_split_gf_mult = {}
+        self.home_split_ga_mult = {}
+        self.away_split_gf_mult = {}
+        self.away_split_ga_mult = {}
+        try:
+            s_work = work
+            if "Season" in work.columns and work["Season"].notna().any():
+                curr_s = work["Season"].iloc[-1]
+                s_work = work[work["Season"] == curr_s]
+            if len(s_work) >= 30:
+                avg_hg = max(0.5, float(s_work["FTHG"].mean()))
+                avg_ag = max(0.5, float(s_work["FTAG"].mean()))
+                for t, grp in s_work.groupby("HomeTeam"):
+                    n = len(grp)
+                    if n >= 5:
+                        w_s = n / (n + 10.0)
+                        gf_d = max(-0.12, min(0.12, (float(grp["FTHG"].mean()) / avg_hg - 1.0) * 0.25))
+                        ga_d = max(-0.12, min(0.12, (float(grp["FTAG"].mean()) / avg_ag - 1.0) * 0.25))
+                        self.home_split_gf_mult[str(t)] = 1.0 + w_s * gf_d
+                        self.home_split_ga_mult[str(t)] = 1.0 + w_s * ga_d
+                for t, grp in s_work.groupby("AwayTeam"):
+                    n = len(grp)
+                    if n >= 5:
+                        w_s = n / (n + 10.0)
+                        gf_d = max(-0.12, min(0.12, (float(grp["FTAG"].mean()) / avg_ag - 1.0) * 0.25))
+                        ga_d = max(-0.12, min(0.12, (float(grp["FTHG"].mean()) / avg_hg - 1.0) * 0.25))
+                        self.away_split_gf_mult[str(t)] = 1.0 + w_s * gf_d
+                        self.away_split_ga_mult[str(t)] = 1.0 + w_s * ga_d
+        except Exception:
+            pass
+
         return self
 
     def predict_expected_goals(self, home_team: str, away_team: str) -> Optional[Tuple[float, float]]:
@@ -294,6 +372,11 @@ class DixonColesModel:
             return None
         lam_h = math.exp(self.base_rate + self.attack[home_team] + self.defense[away_team] + self.home_adv)
         lam_a = math.exp(self.base_rate + self.attack[away_team] + self.defense[home_team])
+        # 应用 v3.0 主客场拆分轻度收缩修正（封顶 ±12%）
+        lam_h *= self.home_split_gf_mult.get(home_team, 1.0) * self.away_split_ga_mult.get(away_team, 1.0)
+        lam_a *= self.away_split_gf_mult.get(away_team, 1.0) * self.home_split_ga_mult.get(home_team, 1.0)
+        lam_h = max(0.25, min(4.2, lam_h))
+        lam_a = max(0.20, min(3.8, lam_a))
         return round(lam_h, 3), round(lam_a, 3)
 
     def predict(self, home_team: str, away_team: str) -> Optional[Dict[str, Any]]:

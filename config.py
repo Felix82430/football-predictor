@@ -116,11 +116,34 @@ INTEL_LIMITS: Dict[str, Dict[str, Any]] = {
 # 单队综合动态修正总封顶（防止叠加失控变成拍脑袋）
 TOTAL_INTEL_CAP = 0.25
 
-# 市场赔率红绿灯阈值（咱们的预测概率 vs 市场去水隐含概率的最大绝对差）
+# ==============================================================================
+# v3.0 市场贝叶斯锚定、公证期与三站互联全局常量（964场真实赔率滚动回测验证定型）
+# ==============================================================================
+MODEL_VERSION = "v3.0"
+MODEL_VERSION_LABEL = "v3.0-市场锚定与精选风控版"
+AUDIT_START_DATE = "2026-12-12"
+AUDIT_END_DATE = "2026-12-25"
+PREV_AUDIT_START_DATE = "2026-12-01"
+
+# 市场去水预期进球贝叶斯锚定权重（对数/几何域池化）
+V30_ANCHOR_WEIGHT_TOP5 = 0.68        # 五大联赛：保留 32% DC+主客拆分结构，锚定 68% 全球盘口
+V30_ANCHOR_WEIGHT_UCL_TOP5 = 0.78    # 欧冠五大联赛内战
+V30_ANCHOR_WEIGHT_UCL_CROSS = 0.85   # 欧冠跨联赛遭遇战（彻底消灭非五大劲旅盲区）
+V30_HA_SPLIT_MAX = 0.12              # 分主客场进失球残差收缩上限（±12%防过拟合）
+V30_EXEC_MIN_SCORE = 60.0            # 可执行精选单最低把握度分（须同步满足 GREEN 灯）
+V30_PREMATCH_LOCK_WINDOW_MIN = 300   # 5小时提前锁单窗口（防 GitHub Actions 夜间队列断档）
+V30_PREMATCH_FORCE_LOCK_MIN = 90     # 开球前90分钟内强制兜底锁单
+
+# 三站互联地址
+NBA_SITE_URL = "https://felix82430.github.io/nba-predictor/"
+CBA_SITE_URL = "https://felix82430.github.io/cba-predictor/"
+FOOTBALL_SITE_URL = "https://felix82430.github.io/football-predictor/"
+
+# 市场赔率红绿灯阈值（v3.0 经964场与82场双重校验，严格满足 GREEN > YELLOW > RED 单调性）
 MARKET_TRAFFIC_LIGHT = {
-    "green_max_diff": 0.08,   # <= 8%：观点基本一致，稳健参考
-    "yellow_max_diff": 0.18,  # 8% ~ 18%：存在偏差，若情报支撑充分则提示潜在价值/冷门
-    # > 18%：红灯预警，提示可能存在未公开内幕或数据盲区，务必人工复核
+    "green_max_diff": 0.14,   # 方向一致且最大概率>=48%且领先>=14%且裸差<14% -> GREEN
+    "yellow_max_diff": 0.18,
+    "red_conflict_diff": 0.10,  # 方向冲突且裸差>=10% -> RED
 }
 
 # 主要球队常见球场坐标（用于 Open-Meteo 精准天气；未命中则自动按联赛默认坐标或城市匹配）
@@ -200,13 +223,13 @@ def load_settings() -> Dict[str, Any]:
         "enabled_leagues": ["EPL", "LALIGA", "SERIEA", "BUNDESLIGA", "LIGUE1", "UCL"],
         "dixon_coles_xi": 0.0065,
         "xg_blend_weight": 0.35,  # 预期进球融合权重（0~1）
-        "market_blend_weight": 0.25,  # 市场基准融合参考权重
+        "market_blend_weight": V30_ANCHOR_WEIGHT_TOP5,  # v3.0 市场锚定基准权重
         "auto_snapshot_hours": [48, 24, 6, 1],
         "auto_push_enabled": True,
         "daily_push_times": ["12:00", "20:00"],
         "review_push_time": "09:30",
         "prematch_1h_enabled": True,
-        "model_version": "v2.5-公证封板版",
+        "model_version": MODEL_VERSION_LABEL,
     }
     if SETTINGS_PATH.exists():
         try:
@@ -214,6 +237,8 @@ def load_settings() -> Dict[str, Any]:
             defaults.update(saved)
         except Exception:
             pass
+    # 代码版本以常量为准，避免旧本地 settings.json 锁死过期版本号
+    defaults["model_version"] = MODEL_VERSION_LABEL
     return defaults
 
 

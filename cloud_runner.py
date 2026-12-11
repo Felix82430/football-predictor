@@ -14,11 +14,18 @@ import json
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List
 
-from config import LEAGUES, load_settings
+from config import (
+    LEAGUES,
+    MODEL_VERSION_LABEL,
+    V30_PREMATCH_FORCE_LOCK_MIN,
+    V30_PREMATCH_LOCK_WINDOW_MIN,
+    load_settings,
+)
 from data_sources.espn_client import fetch_league_scoreboard
 from database import (
     get_conn,
     get_latest_prediction,
+    get_odds_history,
     has_auto_pushed,
     init_db,
     insert_odds_snapshot,
@@ -133,6 +140,10 @@ def run_daily_brief(slot_tag: str, label: str, force: bool = False) -> Dict[str,
     bundle: List[Dict[str, Any]] = []
     for r in target_rows:
         existing = get_latest_prediction(r["match_id"])
+        # v3.0 严守锁单铁律：已锁单(is_locked=1)的比赛直接复用原单，绝不在日常简报中事后覆盖！
+        if existing and int(existing.get("is_locked") or 0) == 1:
+            bundle.append({"match": r, "prediction": existing})
+            continue
         manual_intel = []
         if existing:
             prev_intel = json.loads(existing.get("intel_items_json") or "[]")
@@ -143,8 +154,8 @@ def run_daily_brief(slot_tag: str, label: str, force: bool = False) -> Dict[str,
         pred = predict_match(
             r,
             ai_intel_items=manual_intel if manual_intel else None,
-            stage=existing.get("stage", "PREMATCH") if existing else "PREMATCH",
-            lock=bool(existing.get("is_locked")) if existing else False,
+            stage="PREMATCH",
+            lock=False,
             fetch_live_summary=True,
         )
         bundle.append({"match": r, "prediction": pred})
@@ -165,7 +176,13 @@ def run_daily_brief(slot_tag: str, label: str, force: bool = False) -> Dict[str,
 
 
 def run_prematch_1h(force: bool = False) -> Dict[str, Any]:
-    """检查未来 15 ~ 115 分钟内开打的比赛，容错 GitHub Actions 队列延迟，精准触发赛前约 1 小时临场更新与锁盘"""
+    """
+    v3.0 抗断档 5 小时提前锁单巡检（彻底根治 23:00~03:00 GitHub Actions 免费队列漏锁盘问题）：
+    - 距开球 1 ~ 300 分钟（5 小时）纳入锁单检查；
+    - 距开球 90 ~ 300 分钟：只要已有盘口快照即立刻提前锁盘（is_locked=1）；
+    - 距开球 1 ~ 90 分钟：无论是否有最新盘口，一律强制兜底锁盘；
+    - 落库前二次检查开球截止（kickoff_utc > now_utc），绝不赛后补锁。
+    """
     sync_res = sync_quick(days_back=0, days_ahead=2)
     now_utc = datetime.now(timezone.utc)
     rows = list_matches_with_predictions(status="SCHEDULED", limit=150)
@@ -173,24 +190,37 @@ def run_prematch_1h(force: bool = False) -> Dict[str, Any]:
     due = []
     for r in rows:
         push_key = f"prematch_1h_{r['match_id']}"
-        if not force and has_auto_pushed(push_key):
+        existing = get_latest_prediction(r["match_id"])
+        already_locked = bool(existing and int(existing.get("is_locked") or 0) == 1)
+        if not force and already_locked and has_auto_pushed(push_key):
             continue
         try:
             kdt = datetime.fromisoformat(r["kickoff_utc"].replace("Z", "+00:00"))
         except Exception:
             continue
         mins_left = (kdt - now_utc).total_seconds() / 60.0
-        # 容错 GitHub 免费队列延迟，放宽到 1~115 分钟（只要未开球一律抓首发并锁盘，靠 push_key 保证每场严格只推 1 次）
-        if 1.0 <= mins_left <= 115.0:
-            due.append(r)
+        if not (1.0 <= mins_left <= float(V30_PREMATCH_LOCK_WINDOW_MIN)):
+            continue
+        # 距开球 >90 分钟需有真实赔率才提前锁单；<=90 分钟无条件强制兜底锁单
+        if mins_left > float(V30_PREMATCH_FORCE_LOCK_MIN):
+            odds_hist = get_odds_history(r["match_id"])
+            if not odds_hist:
+                continue
+        due.append((mins_left, r, kdt))
 
     if not due:
-        return {"ok": True, "count": 0, "note": "当前无处于赛前1小时窗口的比赛，极速退出节省云端额度", "sync": sync_res}
+        return {"ok": True, "count": 0, "note": "当前无处于赛前5小时锁单窗口的比赛，极速退出节省云端额度", "sync": sync_res}
 
     ENGINE_CACHE.ensure_loaded()
     bundle: List[Dict[str, Any]] = []
-    for r in due:
+    for mins_left, r, kdt in due:
+        # 二次开球截止硬校验：若拉取耗时导致已开球，绝不事后补锁
+        if datetime.now(timezone.utc) >= kdt:
+            continue
         existing = get_latest_prediction(r["match_id"])
+        if existing and int(existing.get("is_locked") or 0) == 1 and not force:
+            bundle.append({"match": r, "prediction": existing})
+            continue
         manual_intel = []
         if existing:
             prev_intel = json.loads(existing.get("intel_items_json") or "[]")
@@ -207,12 +237,15 @@ def run_prematch_1h(force: bool = False) -> Dict[str, Any]:
         )
         bundle.append({"match": r, "prediction": pred})
 
+    if not bundle:
+        return {"ok": True, "count": 0, "note": "窗口内场次已开球或跳过", "sync": sync_res}
+
     if len(bundle) == 1:
         card = build_single_final_card(bundle[0]["match"], bundle[0]["prediction"])
     else:
         card = build_daily_brief_card(
             bundle,
-            title_suffix=f"⚡ 赛前1小时临场终审更新（已锁盘·{len(bundle)}场）",
+            title_suffix=f"⚡ 赛前终审锁盘更新（已锁盘·{len(bundle)}场）",
         )
     res = send_feishu_card(card)
     if res.get("ok"):
@@ -267,29 +300,43 @@ def run_auto() -> Dict[str, Any]:
     return results
 
 
-def ensure_upcoming_predicted_for_web(limit: int = 120, max_per_run: int = 15) -> int:
+def ensure_upcoming_predicted_for_web(limit: int = 120, max_per_run: int = 20) -> int:
     """
-    确保未来 72 小时内的未开赛五大联赛/欧冠在手机云端网页里都有最新预测。
-    单次最多补齐 max_per_run 场（防周末 35+ 场同时拉外网超时），且距离开球 >18 小时的远期场次
-    跳过无意义的实时首发接口，速度提升 5~8 倍；每次定时巡检自动接力补全。
+    确保未来 72 小时内的未开赛五大联赛/欧冠在手机云端网页里都有最新 v3.0 预测：
+    - 缺失预测的场次优先补齐；
+    - 未锁盘(is_locked=0)场次若模型版本落后于 v3.0 或盘口有最新快照，自动重刷（消灭无赔率/旧版僵尸预测）。
     """
     now_utc = datetime.now(timezone.utc)
     rows = list_matches_with_predictions(status="SCHEDULED", limit=limit)
-    missing = []
+    todo = []
     for r in rows:
-        if r.get("prediction_id"):
-            continue
         try:
             kdt = datetime.fromisoformat(r["kickoff_utc"].replace("Z", "+00:00"))
             hrs = (kdt - now_utc).total_seconds() / 3600.0
-            if 0.0 <= hrs <= 72.0:
-                missing.append((hrs, r))
+            if not (0.0 <= hrs <= 72.0):
+                continue
         except Exception:
             continue
-    if not missing:
+        existing = get_latest_prediction(r["match_id"])
+        if existing and int(existing.get("is_locked") or 0) == 1:
+            continue
+        need_refresh = existing is None
+        if not need_refresh and existing:
+            if str(existing.get("model_version") or "") != MODEL_VERSION_LABEL:
+                need_refresh = True
+            else:
+                odds_hist = get_odds_history(r["match_id"])
+                if odds_hist:
+                    last_od_ts = str(odds_hist[-1].get("captured_at") or "")
+                    pred_ts = str(existing.get("created_at") or "")
+                    if last_od_ts > pred_ts or existing.get("market_prob_home") is None:
+                        need_refresh = True
+        if need_refresh:
+            todo.append((hrs, r))
+    if not todo:
         return 0
-    missing.sort(key=lambda t: t[0])
-    batch = missing[:max_per_run]
+    todo.sort(key=lambda t: t[0])
+    batch = todo[:max_per_run]
     ENGINE_CACHE.ensure_loaded()
     for hrs, r in batch:
         predict_match(r, ai_intel_items=None, stage="PREMATCH", lock=False, fetch_live_summary=(hrs <= 18.0))

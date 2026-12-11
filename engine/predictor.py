@@ -15,7 +15,12 @@ from config import (
     DATA_DIR,
     INTEL_LIMITS,
     MARKET_TRAFFIC_LIGHT,
+    MODEL_VERSION_LABEL,
     TOTAL_INTEL_CAP,
+    V30_ANCHOR_WEIGHT_TOP5,
+    V30_ANCHOR_WEIGHT_UCL_CROSS,
+    V30_ANCHOR_WEIGHT_UCL_TOP5,
+    V30_EXEC_MIN_SCORE,
     load_settings,
 )
 from data_sources.espn_client import fetch_event_summary
@@ -152,9 +157,71 @@ class LeagueEngineCache:
         settings = load_settings()
         xi = float(settings.get("dixon_coles_xi", 0.0065))
 
-        # 五大联赛用于 Dixon-Coles 模型与裁判档案；叠加 6 大欧洲二线联赛（荷甲/葡超/比甲/土超/苏超/希超）用于全欧 ELO
+        # 五大联赛用于 Dixon-Coles 模型与裁判档案；叠加 6 大欧洲二线联赛用于全欧 ELO
         self.all_df = load_all_top5_history(force_refresh=force_refresh, include_euro_secondary=False)
         self.euro_df = load_all_top5_history(force_refresh=force_refresh, include_euro_secondary=True)
+
+        # v3.0 消灭 Football-Data.co.uk 2~4天更新滞后：把本地数据库最新完场的五大联赛赛果增量并入训练表
+        try:
+            with get_conn() as conn:
+                fin_rows = conn.execute(
+                    """
+                    SELECT league_code, home_team, away_team, home_score, away_score, kickoff_utc
+                    FROM matches
+                    WHERE status = 'FINISHED'
+                      AND league_code IN ('EPL', 'LALIGA', 'SERIEA', 'BUNDESLIGA', 'LIGUE1')
+                      AND home_score IS NOT NULL AND away_score IS NOT NULL
+                    """
+                ).fetchall()
+            if fin_rows and not self.all_df.empty:
+                curr_season = str(self.all_df["Season"].iloc[-1]) if "Season" in self.all_df.columns else "2627"
+                existing_keys = set(
+                    zip(
+                        self.all_df["League"].astype(str),
+                        self.all_df["HomeTeam"].astype(str),
+                        self.all_df["AwayTeam"].astype(str),
+                        self.all_df["Date"].dt.strftime("%Y-%m-%d"),
+                    )
+                )
+                extra_rows = []
+                for r in fin_rows:
+                    d_str = str(r["kickoff_utc"])[:10]
+                    # 防止时区±1天重复匹配
+                    dt_ts = pd.to_datetime(d_str, errors="coerce")
+                    if pd.isna(dt_ts):
+                        continue
+                    dup = False
+                    for off in (-1, 0, 1):
+                        chk = (dt_ts + pd.Timedelta(days=off)).strftime("%Y-%m-%d")
+                        if (r["league_code"], r["home_team"], r["away_team"], chk) in existing_keys:
+                            dup = True
+                            break
+                    if not dup:
+                        extra_rows.append(
+                            {
+                                "Date": dt_ts,
+                                "League": r["league_code"],
+                                "HomeTeam": r["home_team"],
+                                "AwayTeam": r["away_team"],
+                                "FTHG": float(r["home_score"]),
+                                "FTAG": float(r["away_score"]),
+                                "Season": curr_season,
+                                "HY": 0.0, "AY": 0.0, "HR": 0.0, "AR": 0.0,
+                                "HF": 0.0, "AF": 0.0, "HS": 0.0, "AS": 0.0,
+                                "HST": 0.0, "AST": 0.0, "Referee": "",
+                            }
+                        )
+                if extra_rows:
+                    extra_df = pd.DataFrame(extra_rows)
+                    self.all_df = pd.concat([self.all_df, extra_df], ignore_index=True).sort_values("Date").reset_index(drop=True)
+                    if self.euro_df is not None and not self.euro_df.empty:
+                        self.euro_df = pd.concat(
+                            [self.euro_df, extra_df[["Date", "League", "HomeTeam", "AwayTeam", "FTHG", "FTAG", "Season"]]],
+                            ignore_index=True,
+                        ).sort_values("Date").reset_index(drop=True)
+        except Exception:
+            pass
+
         self.elo_map = compute_elo_ratings(self.euro_df if not self.euro_df.empty else self.all_df)
         self.ref_profiles = build_referee_profiles(self.all_df)
         self.proxy_xg = estimate_xg_from_shots(self.all_df)
@@ -323,75 +390,92 @@ def compute_traffic_light(
     odds_da: float = 0.0,
     has_lineup_rotation: bool = False,
     recommended_outcome: Optional[str] = None,
+    raw_probs: Optional[tuple[float, float, float]] = None,
 ) -> tuple[str, str]:
     """
-    第三层：市场赔率红绿灯防偏体检（v2.5 兼容高赔平局单挑规则）：
-    1. 资金逆向砸盘（我方主推胜率从初盘暴跌>=5%）：立刻亮 🔴红灯
-    2. 明确单推平局(D)且市场同样呈现低球胶着格局(|主-客|<=16%且平局>=25%)：不再误判成看法打架
-    3. 方向相反（主胜 vs 客胜互顶）：绝不给绿灯！差值>12%亮 🔴红灯，否则降为 🟡黄灯
+    v3.0 第三层：市场赔率红绿灯体检（964场大样本 + 82场极端冷门轮双重校验严格单调 GREEN > YELLOW > RED）：
+    核心革新：用【锚定前的裸数理模型 raw_probs】与【市场去水概率 market_probs】检验真共识，
+    杜绝锚定后再拿自己跟市场对比自夸“高度一致”！
+    1. 资金逆向砸盘（主推方向临场暴跌 >=5%）：立刻亮 🔴红灯
+    2. 裸模型与市场方向相反且差值 >=10%（无重磅伤停支撑）：亮 🔴红灯
+    3. 五五开泥潭局（最高概率 <43% 且领先第二项 <8%）：严禁亮绿灯，非平局单挑直接亮 🔴红灯避雷
     4. 临场换了 >=3 名主力轮换：绿灯自动降档为 🟡黄灯
+    5. 真正 🟢绿灯：方向真共识 + 最终主推概率 >=48% + 领先第二项 >=14% + 裸差 <14%
     """
     if any(x is None for x in market_probs):
         return "YELLOW", "暂时还没抓到全球主流赔率做对比，建议临开球前再看一眼最新变化。"
 
     m_probs = (float(market_probs[0]), float(market_probs[1]), float(market_probs[2]))
-    diffs = [abs(f - m) for f, m in zip(final_probs, m_probs)]
-    max_diff = max(diffs)
-    diff_pct = round(max_diff * 100, 1)
+    cmp_probs = raw_probs if raw_probs is not None else final_probs
 
     idx_map = {"H": 0, "D": 1, "A": 2}
     rec_idx = idx_map.get(recommended_outcome, max(range(3), key=lambda i: final_probs[i]))
+    raw_idx = max(range(3), key=lambda i: cmp_probs[i])
     mkt_idx = max(range(3), key=lambda i: m_probs[i])
-    same_direction = rec_idx == mkt_idx
-    market_more_bullish = same_direction and (m_probs[rec_idx] >= final_probs[rec_idx])
 
-    # 1. 判断是否出现“反向砸盘”（市场临场资金逆着我方主推方向大跌 >= 5%）
+    # 裸模型与市场在最终主推方向的真实绝对差（以及最大差）
+    raw_rec_diff = abs(cmp_probs[rec_idx] - m_probs[rec_idx])
+    max_raw_diff = max(abs(r - m) for r, m in zip(cmp_probs, m_probs))
+    diff_pct = round(raw_rec_diff * 100, 1)
+
+    sorted_f = sorted(final_probs, reverse=True)
+    max_p = sorted_f[0]
+    p_margin = sorted_f[0] - sorted_f[1]
+
+    raw_agrees_market = (raw_idx == mkt_idx)
+    final_agrees_market = (rec_idx == mkt_idx)
+    market_more_bullish = final_agrees_market and (m_probs[rec_idx] >= cmp_probs[rec_idx])
+
+    # 1. 临场资金逆向砸盘（>=5%）
     reverse_shift = (rec_idx == 0 and odds_dh <= -5.0) or (rec_idx == 2 and odds_da <= -5.0)
     if reverse_shift:
         drop = abs(odds_dh if rec_idx == 0 else odds_da)
-        return "RED", f"⚠️ 临场资金逆向砸盘！我方主推方向隐含胜率从初盘暴跌 {drop:.1f}%，极可能有突发伤停或轮换，务必看首发别重注。"
+        return "RED", f"⚠️ 临场资金逆向砸盘！我方主推方向隐含胜率从初盘暴跌 {drop:.1f}%，极可能有突发伤停或轮换，直接跳过。"
 
-    if abnormal_odds_shift and not market_more_bullish and max_diff > MARKET_TRAFFIC_LIGHT["green_max_diff"]:
-        return "RED", f"临场赔率突然大变，且和模型看法相差 {diff_pct}%！可能有突发伤病或大资金异动，一定要等赛前1小时看首发，别盲目重注。"
+    if abnormal_odds_shift and not market_more_bullish and max_raw_diff > 0.10:
+        return "RED", f"临场赔率突然大变，且裸模型与市场相差 {round(max_raw_diff*100,1)}%，可能存在内幕或突发伤停，跳过观望。"
 
-    # 1.5 v2.5 高赔平局单挑专用体检：市场同样焦灼(|主-客|<=16%且平局>=25%)视为合理胶着局，不误判为看法打架
+    # 2. 高赔平局单挑专用体检（单推 D 绝不进绿灯重注池，最高给黄灯轻注参考）
     if rec_idx == 1:
-        mkt_tight = abs(m_probs[0] - m_probs[2]) <= 0.16 and m_probs[1] >= 0.25
-        if mkt_tight:
-            if has_lineup_rotation:
-                return "YELLOW", f"⚠️ 胶着局有临场轮换，平局单挑风险上升，建议观望或极轻注。"
-            if max_diff <= MARKET_TRAFFIC_LIGHT["green_max_diff"]:
-                return "GREEN", f"模型与全球赔率均指向势均力敌的低球胶着局（偏差仅 {diff_pct}%），具备高赔平局单挑价值。"
-            return "YELLOW", f"模型看好低球胶着出平局，与市场略差 {diff_pct}%，适合单挑轻注博高赔。"
-        return "YELLOW", f"模型倾向出平局，但市场更偏向单边（相差 {diff_pct}%），仅作高赔搏冷轻注参考。"
+        mkt_tight = abs(m_probs[0] - m_probs[2]) <= 0.14 and m_probs[1] >= 0.26
+        if mkt_tight and not has_lineup_rotation:
+            return "YELLOW", f"模型与市场均指向低球胶着局（平局概率 {final_probs[1]*100:.0f}%），可轻注单挑平局，禁进稳胆串。"
+        return "RED", f"平局格局信号不够一致或存在临场变数（偏差 {diff_pct}%），建议观望跳过。"
 
-    # 2. v1.9 反向对顶警示：模型和全球主流赔率主推方向正好相反时，绝不给绿灯硬顶市场！
-    if not same_direction:
-        if max_diff > 0.12 and not has_strong_intel:
-            return "RED", f"⚠️ 看法严重打架！模型和全球赔率主推方向正好相反（相差 {diff_pct}%），风险极高，建议直接观望跳过。"
+    # 3. 裸模型与市场方向打架（核心避雷闸门：964场验证 RED 命中仅37.2% / ROI -11.9%）
+    if not raw_agrees_market:
+        if raw_rec_diff >= MARKET_TRAFFIC_LIGHT["red_conflict_diff"] and not has_strong_intel:
+            return "RED", f"⚠️ 裸模型与全球赔率方向打架（相差 {diff_pct}%），历史该类对顶局爆冷率极高，直接观望跳过。"
         if has_strong_intel:
-            return "YELLOW", f"模型和全球赔率主推方向相反（相差 {diff_pct}%），但查到了伤停/赛程理由支撑，可轻注搏冷单挑。"
-        return "YELLOW", f"⚠️ 看法打架：模型和全球赔率主推方向相反（相差 {diff_pct}%），建议等赛前1小时看首发，或轻注搏冷单挑。"
+            return "YELLOW", f"裸模型与市场初判存在分歧（差 {diff_pct}%），但有伤停/体能情报支撑，锚定后仅作轻注参考。"
+        return "YELLOW", f"⚠️ 看法分歧：裸模型与赔率偏向不同（差 {diff_pct}%），已做市场锚定校准，建议看首发再定或观望。"
 
-    if max_diff <= MARKET_TRAFFIC_LIGHT["green_max_diff"]:
+    # 4. 五五开泥潭局硬拦截（964场验证 max_p<45% 亏损 -9.2%）
+    if max_p < 0.43 and p_margin < 0.08:
+        return "RED", f"⚠️ 典型五五开泥潭局（最高胜率仅 {max_p*100:.0f}%，领先仅 {p_margin*100:.0f}%），强买3选1极易翻车，直接观望或改看大小球/双选。"
+
+    # 5. 真正 🟢绿灯共振（严格对标964场+82场单调校验门槛：同向 + max_p>=48% + margin>=14% + 裸差<14%）
+    if (
+        raw_agrees_market
+        and final_agrees_market
+        and max_p >= 0.48
+        and p_margin >= 0.14
+        and raw_rec_diff < MARKET_TRAFFIC_LIGHT["green_max_diff"]
+    ):
         if has_lineup_rotation:
-            return "YELLOW", f"⚠️ 临场轮换降档：虽与赔率方向一致（差 {diff_pct}%），但检测到球队换了3名以上主力，小心强队留力或残阵翻车，建议观望跳过。"
-        return "GREEN", f"数据模型和全球主流赔率看法高度一致（相差仅 {diff_pct}%），没有明显暗雷，参考价值高。"
+            return "YELLOW", f"⚠️ 临场轮换降档：虽与赔率同向共振（裸差 {diff_pct}%），但检测到球队换了3名以上主力，小心留力翻车。"
+        return "GREEN", f"v3.0 裸模型与全球主流赔率同向共识（主推 {max_p*100:.0f}%，领先 {p_margin*100:.0f}%，裸差仅 {diff_pct}%），无暗雷，可作精选主看。"
 
-    # 3. 主推方向完全一致且市场比模型更看好（豪门偏热场景），不再误杀成红灯
-    if market_more_bullish:
+    # 6. 市场更看好的同向强队（避免把极深盘豪门误杀）
+    if raw_agrees_market and final_agrees_market and market_more_bullish and max_p >= 0.56 and p_margin >= 0.20:
         if has_lineup_rotation:
-            return "YELLOW", f"⚠️ 临场轮换降档：虽同向共振，但检测到临场换了3名以上主力，警惕强队留力翻车。"
-        if max_diff <= 0.16:
-            return "GREEN", f"模型与主流赔率方向完全一致（市场更热，相差 {diff_pct}%），稳胆方向共识强，可留意胜平负或让球。"
-        return "YELLOW", f"模型与市场方向一致，但市场过热比模型高出 {diff_pct}%，警惕强队大热倒灶，建议留意让球或观望。"
+            return "YELLOW", f"⚠️ 临场轮换降档：豪门同向共振但临场换了3名以上主力，警惕大热留力翻车。"
+        return "GREEN", f"v3.0 裸模型与赔率同向共振且市场更看好（主推 {max_p*100:.0f}%），稳胆共识强。"
 
-    if max_diff <= MARKET_TRAFFIC_LIGHT["yellow_max_diff"]:
-        if has_strong_intel:
-            return "YELLOW", f"模型和赔率有 {diff_pct}% 的分歧，但查到了伤停/赛程理由支撑，留意高赔搏冷单挑机会。"
-        return "YELLOW", f"模型和赔率有 {diff_pct}% 的分歧，暂时没查到重磅伤停解释，建议等赛前1小时看首发或直接观望。"
-
-    return "RED", f"模型和全球赔率分歧太大（相差 {diff_pct}%）！可能存在没公开的伤病或放水战意，极易爆冷，建议看热闹别重注。"
+    # 7. 其余焦灼球 / 轻度分歧 -> 🟡黄灯
+    if max_p < 0.48 or p_margin < 0.14:
+        return "YELLOW", f"双方实力较为接近（主推 {max_p*100:.0f}%，领先 {p_margin*100:.0f}%），3选1胜平负容错低，建议优先看大2.5/双选或观望。"
+    return "YELLOW", f"裸模型与市场存在 {diff_pct}% 偏差，已通过 v3.0 贝叶斯锚定折中，建议等赛前首发或轻仓参考。"
 
 
 def clamp_intel_items(raw_items: List[Dict[str, Any]]) -> tuple[List[Dict[str, Any]], float, float]:
@@ -435,14 +519,9 @@ def clamp_intel_items(raw_items: List[Dict[str, Any]]) -> tuple[List[Dict[str, A
 
 def compute_confidence_score(pred: Dict[str, Any]) -> Dict[str, Any]:
     """
-    v2.2 挤水分校准版综合把握度评分（0~100分）与策略分层：
-    核心改进（基于 63 场实盘复盘，彻底杜绝赔率 1.60~2.15 焦灼球虚标成 85~97 分假稳胆）：
-    1. 真实共识胜率（最高50分）：与市场去水隐含概率保守取低，绝不靠模型单边自嗨虚高
-    2. 领先次优概率差（最高15分）：主推方向领先次优方向越远越稳
-    3. 市场红绿灯共识（-15 ~ +22分）：绿灯共振加分，红灯强行降权
-    4. 数据完整与净胜球（最高13分）：赔率完整平稳 + 预期进球净优势
-    5. 赔率天花板硬闸门：市场隐含胜率 <63%（约赔率>1.52）封顶 73 分严禁混进稳胆池；
-       市场隐含胜率 <52%（约赔率>1.85）封顶 66 分；同时独立标注「⚡ 搏冷/高赔单挑候选」
+    v3.0 校准版综合把握度评分（0~100分）与可执行精选分层（964场大样本验证）：
+    - 严禁“全量场次硬买3选1”：明确区分【可执行精选(GREEN & >=60分)】与【观望/改看2选1(大小球/双选)】
+    - 与 v3.0 红绿灯严格联动，彻底消除“绿灯得分虚高但命中不如红灯”的倒挂现象
     """
     ph = float(pred.get("final_prob_home") or 0.0)
     pd_val = float(pred.get("final_prob_draw") or 0.0)
@@ -454,8 +533,8 @@ def compute_confidence_score(pred: Dict[str, Any]) -> Dict[str, Any]:
     probs = sorted([ph, pd_val, pa], reverse=True)
     top_p, second_p = probs[0], probs[1]
     margin = max(0.0, top_p - second_p)
+    is_tossup = bool(top_p < 0.44 and margin < 0.09)
 
-    # 读取市场去水隐含概率（用于真实共识胜率锚定与天花板硬控）
     mh = pred.get("market_prob_home")
     md = pred.get("market_prob_draw")
     ma = pred.get("market_prob_away")
@@ -468,137 +547,127 @@ def compute_confidence_score(pred: Dict[str, Any]) -> Dict[str, Any]:
         mkt_fav_code = max(mkt_map, key=mkt_map.get)
 
     same_dir = (mkt_fav_code == rec_code) if mkt_fav_code else True
-    # 保守共识胜率：避免模型过度乐观虚标高分
-    if mkt_rec_p is not None and same_dir:
-        eff_p = min(rec_p, 0.50 * rec_p + 0.50 * mkt_rec_p)
-    else:
-        eff_p = rec_p
+    eff_p = min(rec_p, 0.50 * rec_p + 0.50 * mkt_rec_p) if (mkt_rec_p is not None and same_dir) else rec_p
 
-    # 1. 真实共识胜率分（0~50分）
-    s_prob_main = min(50.0, max(0.0, (eff_p - 0.34) / 0.42 * 50.0))
-    # 2. 领先次优差距分（0~15分）
-    s_margin = min(15.0, max(0.0, margin / 0.45 * 15.0))
+    # v3.0 评分核心（与 964 场消融实验保持单调对齐，同时拉高 70~95 高分段区分度避免扎堆撞顶）
+    light = pred.get("traffic_light") or "YELLOW"
+    s_prob_main = max(0.0, (eff_p - 0.35) * 72.0)
+    s_margin = max(0.0, margin * 32.0)
     s_prob = round(s_prob_main + s_margin, 1)
 
-    # 3. 市场红绿灯共识（-15 ~ +22分）
-    light = pred.get("traffic_light") or "YELLOW"
-    has_intel = abs(float(pred.get("home_intel_delta") or 0.0)) >= 0.03 or abs(
-        float(pred.get("away_intel_delta") or 0.0)
-    ) >= 0.03
     if light == "GREEN":
-        s_market = 22.0
+        s_market = 10.0
     elif light == "YELLOW":
-        s_market = 13.0 if has_intel else 10.0
+        s_market = -4.0
     else:
-        s_market = -15.0
+        s_market = -20.0
 
-    # 4. 数据完整度（0~8分）与预期进球净优势（0~5分）
+    odds_note = pred.get("odds_trend_note") or ""
     s_data = 0.0
     if has_mkt:
-        s_data += 4.0
-    odds_note = pred.get("odds_trend_note") or ""
+        s_data += 2.0
     if "异常变盘" not in odds_note and "暂无公开赔率" not in odds_note:
-        s_data += 2.0
-    if has_intel or pred.get("stage") == "FINAL":
-        s_data += 2.0
-
+        s_data += 1.0
     xg_diff = abs(float(pred.get("final_home_xg") or 0.0) - float(pred.get("final_away_xg") or 0.0))
-    s_xg = round(min(5.0, xg_diff / 1.5 * 5.0), 1)
+    s_xg = round(min(4.0, xg_diff * 2.0), 1)
 
-    raw_total = s_prob + s_market + s_data + s_xg
+    raw_total = 38.0 + s_prob + s_market + s_data + s_xg
 
-    # 5. v2.2 赔率天花板硬闸门（防止赔率 1.55~2.20 焦灼球混进稳胆池！）
+    # 赔率天花板与风险压顶闸门
     cap_reason = ""
     if mkt_rec_p is not None:
-        if mkt_rec_p < 0.52:
-            # 市场隐含胜率 <52%（约欧赔 >1.85），无论模型多看好，上限封顶 66 分
-            if raw_total > 66.0:
-                raw_total = 66.0
-                cap_reason = "中高赔博弈局(限66分防误当稳胆)"
-        elif mkt_rec_p < 0.63:
-            # 市场隐含胜率 52%~63%（约欧赔 1.52~1.85），上限封顶 73 分严禁进75+稳胆池
-            if raw_total > 73.0:
-                raw_total = 73.0
-                cap_reason = "浅中盘防冷限高73分"
+        if mkt_rec_p < 0.50:
+            if raw_total > 64.0:
+                raw_total = 64.0
+                cap_reason = "中高赔博弈局(限64分防误当稳胆)"
+        elif mkt_rec_p < 0.62:
+            if raw_total > 72.0:
+                raw_total = 72.0
+                cap_reason = "中赔防冷限高72分"
 
-    # 临场检测到 3+ 主力轮换或看法打架时额外压顶
     t_note = str(pred.get("traffic_note") or "")
     if "临场轮换降档" in t_note:
-        raw_total = min(raw_total, 65.0)
-    if "看法" in t_note and "打架" in t_note:
         raw_total = min(raw_total, 58.0)
+    if "打架" in t_note:
+        raw_total = min(raw_total, 52.0)
+    if light == "RED":
+        raw_total = min(raw_total, 48.0)
 
-    total = round(max(5.0, min(99.0, raw_total)), 1)
+    total = round(max(5.0, min(96.0, raw_total)), 1)
 
-    # 检测是否为「⚡ 搏冷/高赔单挑候选」（含 v2.5 明确单推平局 D、逆庄家、或中高赔正EV）
     is_reverse_crash = "逆向砸盘" in t_note
     is_draw_pick = (rec_code == "D")
     is_upset_value = False
     if is_draw_pick and not is_reverse_crash:
         is_upset_value = True
-        total = min(total, 64.0)  # 高赔平局单挑绝不混进稳胆串
+        total = min(total, 59.0)  # 高赔平局单挑严禁混进可执行稳胆池
     elif has_mkt and not is_reverse_crash and mkt_rec_p is not None:
-        if (not same_dir and rec_p >= 0.36) or (mkt_rec_p <= 0.45 and rec_p >= mkt_rec_p + 0.04):
+        if (not same_dir and rec_p >= 0.36) or (mkt_rec_p <= 0.44 and rec_p >= mkt_rec_p + 0.04):
             is_upset_value = True
 
-    # 检测是否为「⚠️ 中低赔主胜陷阱区」（主胜 + 市场隐含胜率 53%~63%，即赔率约 1.50~1.80）
+    # 中低赔主胜陷阱（1.45~1.75区间在964场真实历史回测 ROI -7.45%，需特别警示）
     is_mid_home_trap = bool(
-        rec_code == "H" and mkt_rec_p is not None and 0.53 <= mkt_rec_p < 0.64
+        rec_code == "H" and mkt_rec_p is not None and 0.54 <= mkt_rec_p < 0.66
     )
 
-    if total >= 80:
+    # v3.0 可执行精选标志 & 大小球大2.5精选标志
+    is_executable = bool(light == "GREEN" and total >= V30_EXEC_MIN_SCORE and not is_reverse_crash and not is_tossup)
+    over_25_prob = float(pred.get("over_25_prob") or 0.0)
+    is_ou25_featured = bool(over_25_prob >= 0.58 and not is_reverse_crash)
+
+    if total >= 78 and is_executable:
         stars, tier = "⭐⭐⭐⭐⭐", "极高把握·真深盘稳胆"
-    elif total >= 75:
-        stars, tier = "⭐⭐⭐⭐⭐", "高把握·稳胆池候选"
-    elif total >= 65:
-        stars, tier = "⭐⭐⭐⭐", "较高把握·稳健/防平参考"
-    elif total >= 52:
-        stars, tier = "⭐⭐⭐", "中等把握·理性单挑/防冷"
-    elif total >= 38:
-        stars, tier = "⭐⭐", "把握偏低·防冷或轻注搏冷"
+    elif total >= 70 and is_executable:
+        stars, tier = "⭐⭐⭐⭐⭐", "高把握·可执行精选"
+    elif is_executable:
+        stars, tier = "⭐⭐⭐⭐", "较高把握·可执行精选"
+    elif total >= 52 and light != "RED":
+        stars, tier = "⭐⭐⭐", "中等焦灼·优先看大2.5/双选或观望"
+    elif light != "RED":
+        stars, tier = "⭐⭐", "把握偏低·建议观望跳过"
     else:
-        stars, tier = "⭐", "高危红灯·建议避开"
+        stars, tier = "⭐", "高危红灯·坚决跳过"
 
     plain_reasons = []
     if eff_p >= 0.65:
-        plain_reasons.append("实力与市场共识均大幅占优")
-    elif eff_p >= 0.52:
-        plain_reasons.append("强弱有一定差距但仍需防平")
+        plain_reasons.append("深盘硬实力与全球赔率双共振")
+    elif eff_p >= 0.50:
+        plain_reasons.append("实力占优且与市场共识一致")
     else:
-        plain_reasons.append("两队实力接近、高赔博弈局")
+        plain_reasons.append("两队实力接近(3选1容错偏低)")
 
     if light == "GREEN":
-        plain_reasons.append("和全球主流赔率看法一致")
+        plain_reasons.append("🟢裸模型与市场同向无暗雷")
     elif light == "YELLOW":
-        plain_reasons.append("和赔率有分歧(留意首发/冷门)")
+        plain_reasons.append("🟡存在分歧或焦灼(宜看2选1/观望)")
     else:
-        plain_reasons.append("和赔率分歧过大或异动(已降排)")
-
+        plain_reasons.append("🔴分歧/泥潭/异动高危(已压榜尾)")
     if cap_reason:
         plain_reasons.append(cap_reason)
 
     side_word = "主胜" if rec_code == "H" else ("客胜" if rec_code == "A" else "平局")
+    dc_hint = "主不败(1X)" if ph >= pa else "客不败(X2)"
+    dc_p = (ph + pd_val) if ph >= pa else (pa + pd_val)
+    ou_hint = f" · 🔥大2.5球精选({over_25_prob*100:.0f}%)" if is_ou25_featured else ""
 
     if is_reverse_crash:
-        play_advice = "🚫 临场逆向砸盘：资金反向异动极易爆冷，直接观望跳过"
+        play_advice = "🚫 临场逆向砸盘：资金反向暴跌极易爆冷，坚决跳过"
+    elif light == "RED":
+        play_advice = f"🚫 高危观望：{'五五开泥潭局' if is_tossup else '模型与赔率打架/异动'}，3选1直接跳过不碰{ou_hint}"
     elif is_draw_pick:
-        play_advice = "⚖️ 高赔平局单挑：两队胶着且预计总球偏低，明确单推【平局】（赔率通常3.1~3.6倍，只宜单挑轻注，禁进稳胆串）"
-    elif is_upset_value:
-        play_advice = f"⚡ 搏冷单挑候选：明确看【{side_word}】且回报高（只适合轻注单挑，严禁进稳胆串！）"
-    elif "临场轮换降档" in t_note:
-        play_advice = f"⚠️ 临场轮换提醒：检测到主力轮换3人以上，单挑【{side_word}】风险大，建议直接观望跳过"
-    elif light == "GREEN" and total >= 75:
-        play_advice = f"🛡️ 真稳胆方向：明确单挑【{side_word}】（深盘共识强，串关稳胆候选）"
-    elif is_mid_home_trap:
-        play_advice = f"⚠️ 中低赔主胜警示：市场隐含胜率约 {mkt_rec_p*100:.0f}%，属冷门高发区，虽看【主胜】但慎进重串，建议观望或小注"
-    elif light == "GREEN" and total >= 65:
-        play_advice = f"🔥 稳健单挑：明确看【{side_word}】（理性控制仓位）"
-    elif light == "GREEN":
-        play_advice = f"⚖️ 实力接近：倾向单挑【{side_word}】，但强弱差距不大，轻注为主或直接跳过"
+        play_advice = f"⚖️ 高赔平局单挑：两队低球胶着，可极轻注单挑【平局】，严禁进稳胆串"
+    elif is_executable and total >= 75:
+        play_advice = f"🛡️ 可执行真稳胆：【{side_word}】（深盘共振，964场历史75%命中，可作稳健2串1锚点）{ou_hint}"
+    elif is_executable and is_mid_home_trap:
+        play_advice = f"🎯 可执行精选(⚠️中低赔防平)：看【{side_word}】，但1.45~1.75主胜属冷门高发区，可配 {dc_hint}({dc_p*100:.0f}%) 防冷{ou_hint}"
+    elif is_executable:
+        play_advice = f"🎯 可执行精选：【{side_word}】（同向共振精选单，理性均注）{ou_hint}"
+    elif is_ou25_featured:
+        play_advice = f"🔥 3选1观望 · 改看【大2.5球精选({over_25_prob*100:.0f}%)】：胜负偏焦灼，大球概率更具优势"
     elif light == "YELLOW":
-        play_advice = f"🟡 存在分歧：暂看【{side_word}】，建议等赛前1小时看首发再定，没把握直接跳过"
+        play_advice = f"🟡 观望局（不进精选单）：胜负暂倾向【{side_word}】，如要参与优先考虑2选1【{dc_hint} {dc_p*100:.0f}%】或直接跳过"
     else:
-        play_advice = "🚫 高危观望：分歧过大或突然变盘，直接跳过不碰"
+        play_advice = "🚫 观望跳过：把握不足，宁缺毋滥"
 
     reason = " + ".join(plain_reasons)
     return {
@@ -607,6 +676,9 @@ def compute_confidence_score(pred: Dict[str, Any]) -> Dict[str, Any]:
         "tier": tier,
         "reason": reason,
         "play_advice": play_advice,
+        "is_executable": is_executable,
+        "is_ou25_featured": is_ou25_featured,
+        "is_tossup": is_tossup,
         "is_upset_value": is_upset_value,
         "is_mid_home_trap": is_mid_home_trap,
         "breakdown": {
@@ -650,50 +722,24 @@ def predict_match(
     odds_analysis = analyze_odds_trend(odds_history)
     latest_odds_row = odds_history[-1] if odds_history else {}
 
-    # ========== 第 1 层：70% 客观数理底盘 ==========
+    # ========== 第 1 层：纯数理底盘（Dixon-Coles+主客拆分+xG / 全欧ELO） ==========
     lam_h, lam_a, rho = None, None, -0.06
     dc_model = ENGINE_CACHE.league_models.get(league_code)
+    in_top5_dc = False
     if dc_model and dc_model.is_fitted:
         eg = dc_model.predict_expected_goals(home, away)
         if eg:
             lam_h, lam_a = eg
             rho = dc_model.rho
+            in_top5_dc = True
 
-    # 欧冠跨联赛或升班马未命中单联赛模型时，用全欧11国联赛 ELO + 市场贝叶斯锚定估算（彻底消灭默认1580克隆人Bug！）
     has_h_elo = home in ENGINE_CACHE.elo_map
     has_a_elo = away in ENGINE_CACHE.elo_map
     home_elo = ENGINE_CACHE.elo_map.get(home, 1460.0)
     away_elo = ENGINE_CACHE.elo_map.get(away, 1460.0)
-    cross_league_anchored = False
 
     if lam_h is None or lam_a is None:
-        elo_lam_h, elo_lam_a = elo_to_expected_goals(home_elo, away_elo)
-        # 若有市场赔率且存在缺失 ELO 的非11国冷门球队（如奥甲/挪超/阿塞拜疆等），启用贝叶斯市场锚定融合
-        if odds_analysis["market_prob_home"] is not None:
-            mkt_eg = invert_market_to_expected_goals(
-                (
-                    odds_analysis["market_prob_home"],
-                    odds_analysis["market_prob_draw"],
-                    odds_analysis["market_prob_away"],
-                ),
-                over_under_line=latest_odds_row.get("over_under_line"),
-                over_odds=latest_odds_row.get("over_odds"),
-                under_odds=latest_odds_row.get("under_odds"),
-            )
-            if mkt_eg:
-                if not has_h_elo and not has_a_elo:
-                    anchor_w = 0.80  # 两队均无国内联赛数据 -> 80% 锚定市场实力基准
-                elif not has_h_elo or not has_a_elo:
-                    anchor_w = 0.60  # 一队缺失 -> 60% 锚定市场，40% 保留已知强队 ELO
-                else:
-                    anchor_w = 0.30  # 两队均有真实欧洲联赛 ELO -> 仅轻度 30% 跨联赛校准
-                lam_h = round((1.0 - anchor_w) * elo_lam_h + anchor_w * mkt_eg[0], 3)
-                lam_a = round((1.0 - anchor_w) * elo_lam_a + anchor_w * mkt_eg[1], 3)
-                cross_league_anchored = True
-            else:
-                lam_h, lam_a = elo_lam_h, elo_lam_a
-        else:
-            lam_h, lam_a = elo_lam_h, elo_lam_a
+        lam_h, lam_a = elo_to_expected_goals(home_elo, away_elo)
 
     # 融合预期进球（Understat xG / 射门拟合 xG），戳穿“纯靠运气连胜”假象
     h_xg_info = ENGINE_CACHE.get_team_xg(league_code, home)
@@ -707,6 +753,7 @@ def predict_match(
         lam_h = round((1.0 - xg_blend) * lam_h + xg_blend * xg_lam_h, 3)
         lam_a = round((1.0 - xg_blend) * lam_a + xg_blend * xg_lam_a, 3)
 
+    # 锚定前的纯数理底盘（存入 base_* 永久保留，并用于 v3.0 红绿灯检验真共识）
     base_matrix = build_score_matrix(lam_h, lam_a, rho=rho)
 
     # ========== 第 2 层：动态情报修正（自动触发器 + 纯文本防冲突人工/AI情报账单） ==========
@@ -761,29 +808,107 @@ def predict_match(
     ):
         wr_h = float(weather_info.get("home_delta", 0.0)) + float(referee_info.get("home_delta", 0.0))
         wr_a = float(weather_info.get("away_delta", 0.0)) + float(referee_info.get("away_delta", 0.0))
+        # v3.0 约束：若市场已明确开出 >=3.25 大球盘，不对低温做机械双向扣分（解决德甲冬季大球局误扣问题）
+        ou_line_val = latest_odds_row.get("over_under_line")
+        if (
+            ou_line_val is not None
+            and float(ou_line_val) >= 3.25
+            and weather_info.get("triggered")
+            and "低温" in str(weather_info.get("summary") or "")
+            and not referee_info.get("triggered")
+        ):
+            wr_h, wr_a = 0.0, 0.0
         parts = []
-        if weather_info.get("triggered"):
+        if weather_info.get("triggered") and (wr_h != 0.0 or wr_a != 0.0):
             parts.append(weather_info["summary"])
         if referee_info.get("triggered"):
             parts.append(referee_info["summary"])
-        combined_items.append(
-            {
-                "category": "weather_referee",
-                "home_delta": wr_h,
-                "away_delta": wr_a,
-                "reason": "；".join(parts),
-                "source_name": "Open-Meteo气象 + 历史裁判档案",
-                "source_url": "",
-            }
-        )
+        if parts:
+            combined_items.append(
+                {
+                    "category": "weather_referee",
+                    "home_delta": wr_h,
+                    "away_delta": wr_a,
+                    "reason": "；".join(parts),
+                    "source_name": "Open-Meteo气象 + 历史裁判档案",
+                    "source_url": "",
+                }
+            )
 
     cleaned_items, total_h_delta, total_a_delta = clamp_intel_items(combined_items)
 
-    final_lam_h = round(max(0.20, lam_h * (1.0 + total_h_delta)), 3)
-    final_lam_a = round(max(0.20, lam_a * (1.0 + total_a_delta)), 3)
-    final_matrix = build_score_matrix(final_lam_h, final_lam_a, rho=rho)
+    # 先应用第 2 层动态情报得到「情报修正后数理 λ」（锚定前）
+    intel_lam_h = round(max(0.20, lam_h * (1.0 + total_h_delta)), 3)
+    intel_lam_a = round(max(0.20, lam_a * (1.0 + total_a_delta)), 3)
+    raw_intel_matrix = build_score_matrix(intel_lam_h, intel_lam_a, rho=rho)
 
-    # ========== 第 3 层：盘口走势 + 红绿灯体检 + EV价值评估 + 综合把握度评分 ==========
+    # ========== v3.0 核心升级：全覆盖市场无水预期进球贝叶斯锚定（对数/几何域池化） ==========
+    anchor_weight = 0.0
+    mkt_eg = None
+    if odds_analysis["market_prob_home"] is not None:
+        mkt_eg = invert_market_to_expected_goals(
+            (
+                odds_analysis["market_prob_home"],
+                odds_analysis["market_prob_draw"],
+                odds_analysis["market_prob_away"],
+            ),
+            over_under_line=latest_odds_row.get("over_under_line"),
+            over_odds=latest_odds_row.get("over_odds"),
+            under_odds=latest_odds_row.get("under_odds"),
+        )
+        if mkt_eg:
+            if league_code == "UCL":
+                # 欧冠跨联赛（任一队不在五大联赛 DC/xG 内）强锚定 0.85，五大内战 0.78
+                both_top5 = (home in ENGINE_CACHE.proxy_xg) and (away in ENGINE_CACHE.proxy_xg)
+                anchor_weight = V30_ANCHOR_WEIGHT_UCL_TOP5 if both_top5 else V30_ANCHOR_WEIGHT_UCL_CROSS
+            elif in_top5_dc:
+                anchor_weight = V30_ANCHOR_WEIGHT_TOP5
+            else:
+                anchor_weight = V30_ANCHOR_WEIGHT_UCL_CROSS
+
+            final_lam_h = round(max(0.20, (intel_lam_h ** (1.0 - anchor_weight)) * (mkt_eg[0] ** anchor_weight)), 3)
+            final_lam_a = round(max(0.20, (intel_lam_a ** (1.0 - anchor_weight)) * (mkt_eg[1] ** anchor_weight)), 3)
+        else:
+            final_lam_h, final_lam_a = intel_lam_h, intel_lam_a
+    else:
+        final_lam_h, final_lam_a = intel_lam_h, intel_lam_a
+
+    # 若初盘->即时盘出现 >=5% 单边大幅倾斜，取消强制平局覆盖（解决 V2.6 清单 #3）
+    strong_one_side_shift = abs(float(odds_analysis.get("dh") or 0.0)) >= 5.0 or abs(
+        float(odds_analysis.get("da") or 0.0)
+    ) >= 5.0
+    final_matrix = build_score_matrix(
+        final_lam_h,
+        final_lam_a,
+        rho=rho,
+        allow_draw_override=not strong_one_side_shift,
+    )
+
+    # 附加 v3.0 锚定与大小球市场对比元数据，供详情页透明展示
+    ou_o_val = latest_odds_row.get("over_odds")
+    ou_u_val = latest_odds_row.get("under_odds")
+    if isinstance(final_matrix.get("lottery_markets"), dict):
+        ou_pick = final_matrix["lottery_markets"].get("ou25_pick") or {}
+        if ou_o_val and float(ou_o_val) > 1.01:
+            ou_pick["over_odds"] = round(float(ou_o_val), 2)
+            ou_pick["is_featured_over"] = bool(final_matrix["over_25_prob"] >= 0.58 and float(ou_o_val) >= 1.65)
+        if ou_u_val and float(ou_u_val) > 1.01:
+            ou_pick["under_odds"] = round(float(ou_u_val), 2)
+        final_matrix["lottery_markets"]["ou25_pick"] = ou_pick
+        final_matrix["lottery_markets"]["v30_meta"] = {
+            "anchor_weight": anchor_weight,
+            "raw_prob_home": raw_intel_matrix["prob_home"],
+            "raw_prob_draw": raw_intel_matrix["prob_draw"],
+            "raw_prob_away": raw_intel_matrix["prob_away"],
+            "raw_home_xg": intel_lam_h,
+            "raw_away_xg": intel_lam_a,
+            "mkt_home_xg": mkt_eg[0] if mkt_eg else None,
+            "mkt_away_xg": mkt_eg[1] if mkt_eg else None,
+            "draw_override_triggered": bool(final_matrix.get("draw_override_triggered")),
+            "is_tossup": bool(final_matrix.get("is_tossup")),
+        }
+
+    # ========== 第 3 层：盘口走势 + v3.0 裸模型真共识红绿灯体检 + EV价值评估 + 综合把握度 ==========
     has_strong_intel = abs(total_h_delta) >= 0.05 or abs(total_a_delta) >= 0.05
 
     traffic_light, traffic_note = compute_traffic_light(
@@ -799,9 +924,10 @@ def predict_match(
         odds_da=odds_analysis.get("da", 0.0),
         has_lineup_rotation=has_lineup_rotation,
         recommended_outcome=final_matrix["recommended_outcome"],
+        raw_probs=(raw_intel_matrix["prob_home"], raw_intel_matrix["prob_draw"], raw_intel_matrix["prob_away"]),
     )
-    if cross_league_anchored:
-        traffic_note = f"（已结合跨联赛赔率校准）{traffic_note}"
+    if anchor_weight > 0:
+        traffic_note = f"（v3.0 市场锚定 {int(round(anchor_weight*100))}%）{traffic_note}"
 
     value_ev = compute_ev_and_kelly(
         (final_matrix["prob_home"], final_matrix["prob_draw"], final_matrix["prob_away"]),
@@ -836,7 +962,7 @@ def predict_match(
         "match_id": match["match_id"],
         "stage": stage,
         "is_locked": 1 if lock else 0,
-        "model_version": settings.get("model_version", "v1.5-量化体彩版"),
+        "model_version": settings.get("model_version", MODEL_VERSION_LABEL),
         "created_at": now_iso(),
         "base_home_xg": lam_h,
         "base_away_xg": lam_a,
