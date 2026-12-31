@@ -251,7 +251,7 @@
   <header>
     <div class="head-top">
       <div class="brand">
-        <span>⚽ 足球量化情报官 <span class="upd-tag" style="background:rgba(34,197,94,.16);color:#4ade80;border-color:rgba(34,197,94,.4);">v3.0</span></span>
+        <span>⚽ 足球量化情报官 <span class="upd-tag" style="background:rgba(34,197,94,.16);color:#4ade80;border-color:rgba(34,197,94,.4);">v3.1</span></span>
         <a class="upd-btn" style="background:linear-gradient(135deg,#ea580c,#f97316);border-color:#fb923c;text-decoration:none;" href="https://felix82430.github.io/nba-predictor/" title="一键切换到 NBA 篮球量化频道">🏀 切NBA版</a>
         <a class="upd-btn" style="background:linear-gradient(135deg,#991b1b,#dc2626);border-color:#f87171;text-decoration:none;" href="https://felix82430.github.io/cba-predictor/" title="一键切换到 CBA 篮球量化频道">🐉 切CBA版</a>
         <span class="upd-tag" id="updTime">加载中...</span>
@@ -293,7 +293,7 @@
       </div>
       <div class="pool-bar" id="poolBar">
         <button class="pool-btn active" data-pool="ALL" onclick="setPool('ALL', this)">🔥 全部赛程 <span id="pAll"></span></button>
-        <button class="pool-btn val" data-pool="EXEC" onclick="setPool('EXEC', this)">🎯 可执行精选(绿灯≥60分) <span id="pExec"></span></button>
+        <button class="pool-btn val" data-pool="EXEC" onclick="setPool('EXEC', this)">🎯 可执行精选(绿灯≥60·≥1.45) <span id="pExec"></span></button>
         <button class="pool-btn banker" data-pool="BANKER" onclick="setPool('BANKER', this)">🛡️ 真稳胆池(深盘≤1.55) <span id="pBanker"></span></button>
         <button class="pool-btn" data-pool="OU25" onclick="setPool('OU25', this)">⚽ 大2.5球精选(≥58%) <span id="pOu25"></span></button>
         <button class="pool-btn val" data-pool="VALUE" onclick="setPool('VALUE', this)">💎 价值中赔池 <span id="pVal"></span></button>
@@ -461,19 +461,22 @@
       const tNote = p.traffic_note || '';
       const isReverseCrash = tNote.includes('逆向砸盘');
       const isConflict = tNote.includes('打架');
-      const isExec = (p.confidence.is_executable !== undefined)
+      const isLowOddsMeat = !!(recOdds && recOdds < 1.45);
+      const isExecRaw = (p.confidence.is_executable !== undefined)
         ? !!p.confidence.is_executable
         : (p.traffic_light === 'GREEN' && sc >= 60 && !isReverseCrash);
+      // v3.1 可执行精选剔除 <1.45 低赔蚊子肉（107场实盘: <1.45 亏-343元 vs 1.45~2.20 赚+1038元 / ROI+23.6%）
+      const isExec = isExecRaw && !isLowOddsMeat;
       const isOu25 = (p.confidence.is_ou25_featured !== undefined)
         ? !!p.confidence.is_ou25_featured
         : ((p.over_25_prob || 0) >= 0.58 && !isReverseCrash);
-      const isBanker = isExec && sc >= 72 && (!recOdds || recOdds <= 1.55);
+      const isBanker = isExec && sc >= 72 && (!recOdds || recOdds <= 1.65);
       const isValue = isExec && ((recOdds && recOdds >= 1.65) || hasEv);
       const isUpset = !isReverseCrash && (!!p.confidence.is_upset_value || (recOdds && recOdds >= 2.20 && hasEv));
       const isBodan = totXg > 0 && totXg <= 3.05 && top3Sum >= 0.28 && p.traffic_light !== 'RED';
       const isRisk = isReverseCrash || p.traffic_light === 'RED' || (p.odds_trend_note || '').includes('异常变盘');
       const isMidHomeTrap = !!p.confidence.is_mid_home_trap;
-      return { isExec, isOu25, isValue, isBanker, isUpset, isBodan, isRisk, isMidHomeTrap, recOdds, top3Sum };
+      return { isExec, isLowOddsMeat, isOu25, isValue, isBanker, isUpset, isBodan, isRisk, isMidHomeTrap, recOdds, top3Sum };
     }
 
     function showToast(msg, ms = 4200) {
@@ -946,7 +949,7 @@
           <div class="card card-lg-${m.league_code}" onclick="openSheet('${m.match_id}')">
             ${c ? `
               <div class="rank-bar">
-                <span><strong style="color:#38bdf8;">${sort==='confidence'?'No.'+(idx+1)+' ':''}${c.stars}</strong> 把握度 <strong>${c.score.toFixed(0)}分</strong> ${flags.isBanker ? '<span class="tag-banker">🛡️真稳胆</span>' : (flags.isExec ? '<span class="tag-val">🎯可执行精选</span>' : '<span class="pill" style="color:#94a3b8;">👀观望/2选1</span>')} ${flags.isOu25 ? '<span class="tag-val" style="border-color:#f59e0b;color:#fde047;">🔥大2.5精选</span>' : ''} ${flags.isMidHomeTrap ? '<span class="tag-inj">⚠️主胜防平</span>' : ''}</span>
+                <span><strong style="color:#38bdf8;">${sort==='confidence'?'No.'+(idx+1)+' ':''}${c.stars}</strong> 把握度 <strong>${c.score.toFixed(0)}分</strong> ${flags.isBanker ? '<span class="tag-banker">🛡️真稳胆</span>' : (flags.isExec ? '<span class="tag-val">🎯可执行精选</span>' : (flags.isLowOddsMeat ? '<span class="tag-inj">⚠️低赔勿单买</span>' : '<span class="pill" style="color:#94a3b8;">👀观望/2选1</span>'))} ${flags.isOu25 ? '<span class="tag-val" style="border-color:#f59e0b;color:#fde047;">🔥大2.5精选</span>' : ''} ${flags.isMidHomeTrap ? '<span class="tag-inj">⚠️主胜防平</span>' : ''}</span>
                 <span style="color:var(--muted);font-size:11px;">${c.tier}</span>
               </div>` : ''}
             <div class="mc-meta">

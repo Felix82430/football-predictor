@@ -119,8 +119,8 @@ TOTAL_INTEL_CAP = 0.25
 # ==============================================================================
 # v3.0 市场贝叶斯锚定、公证期与三站互联全局常量（964场真实赔率滚动回测验证定型）
 # ==============================================================================
-MODEL_VERSION = "v3.0"
-MODEL_VERSION_LABEL = "v3.0-市场锚定与精选风控版"
+MODEL_VERSION = "v3.1"
+MODEL_VERSION_LABEL = "v3.1-市场锚定与精选去低赔版"
 AUDIT_START_DATE = "2026-12-12"
 AUDIT_END_DATE = "2026-12-25"
 PREV_AUDIT_START_DATE = "2026-12-01"
@@ -131,6 +131,7 @@ V30_ANCHOR_WEIGHT_UCL_TOP5 = 0.78    # 欧冠五大联赛内战
 V30_ANCHOR_WEIGHT_UCL_CROSS = 0.85   # 欧冠跨联赛遭遇战（彻底消灭非五大劲旅盲区）
 V30_HA_SPLIT_MAX = 0.12              # 分主客场进失球残差收缩上限（±12%防过拟合）
 V30_EXEC_MIN_SCORE = 60.0            # 可执行精选单最低把握度分（须同步满足 GREEN 灯）
+V31_EXEC_MIN_ODDS = 1.45             # v3.1 精选池剔除 <1.45 低赔蚊子肉（107场实盘: <1.45 亏-343元 vs 1.45~2.20 赚+1038元/ROI+23.6%）
 V30_PREMATCH_LOCK_WINDOW_MIN = 300   # 5小时提前锁单窗口（防 GitHub Actions 夜间队列断档）
 V30_PREMATCH_FORCE_LOCK_MIN = 90     # 开球前90分钟内强制兜底锁单
 
